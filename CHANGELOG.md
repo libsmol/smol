@@ -16,19 +16,14 @@ but their files stay in `~/.smol/projects` untouched.
   that project. `~/.smol/memory.db` is no longer read and stays on disk until
   you delete it.
 - ACP: `_smol/memories` and `_smol/forget` are gone.
-- The system prompt no longer tells the model to run slow commands in the
-  background or spells out how programs left running report back. It opens
-  with "A reply that calls `eval` runs code while the user waits, however long
-  it takes. One without a tool call is your answer and ends the task, unless a
-  background process is still running: when it ends, `[Program done]` wakes
-  you.", the same whether or not the client declared `_smol/background`. Side
-  by side with the wording before it on 98 tasks each, deepseek passed 94
-  against 97 and grok 97 against 97. Asked to run a one-minute benchmark, the
-  models waited for it in the call and answered first in 1 of 40 runs against
-  24, with 1.3 to 1.6 calls before the answer against 3.0 to 4.0. Asked to do
-  something else while it ran, they still started it in the background in all
-  40 runs, and a server that never ends went to the background in all 40 runs
-  of both wordings.
+- The system prompt is the same whether or not the client declared
+  `_smol/background`. It opens with "A reply that calls `eval` blocks the user
+  until it finishes. A reply without a tool call is your answer; then you wait
+  for the user's next message, or for `[Program done]` when a background
+  process ends.", followed by "Run slow tasks in the background and reply
+  immediately; don't wait or poll in code, as `[Program done]` will notify you
+  when they finish." Running code adds "Chain steps in one call; split only
+  when the next step depends on output you haven't seen."
 - The Functions section opens with "Prefer these to your own code for the same
   job; they need no import, and `help()` prints their full docs." Side by side
   on 62 tasks per model, the models listed folders with their own code 10

@@ -159,10 +159,10 @@ def edit(path: str | _os.PathLike, old: str, new: str) -> None:
 
 @_builtin
 def ls(path: str | _os.PathLike = ".", recursive: bool = False) -> list[str]:
-    """Sorted paths open() takes, so ls('src') gives 'src/a.py'; directories end with /.
+    """Sorted paths you can pass to open(), so ls('src') gives 'src/a.py'; directories end with /.
     recursive=True skips .git and .gitignore'd paths.
 
-    Lists directory path as sorted paths open() takes, directories ending with /; recursive=True lists everything below it, skipping .git and .gitignore'd paths and not entering symbolic links."""
+    Lists directory path as sorted paths you can pass to open(), directories ending with /; recursive=True lists everything below it, skipping .git and .gitignore'd paths and not entering symbolic links."""
     path = "." if path is None else _path("ls", "path", path)
     recursive = bool(recursive)
     return _ls(path, recursive)
@@ -220,7 +220,7 @@ class _Found(list):
 @_builtin
 def grep(pattern: str, path: str | _os.PathLike = ".", glob: str | None = None, context: int = 0) -> list[tuple[str, int, str]]:
     """(path, 1-based line number, text) of each line matching pattern, a Rust regex without lookaround or backreferences.
-    The list shows grouped by file, with context=N lines around each match.
+    Printed, the list groups lines by file and adds context=N lines around each match.
     Skips .git, .gitignore'd and binary files.
 
     Searches a file, or every file below a directory, for a Rust regex.
@@ -252,7 +252,7 @@ def grep(pattern: str, path: str | _os.PathLike = ".", glob: str | None = None, 
 
 @_builtin
 def fetch(url: str) -> str:
-    """HTML as Markdown, other text as it is; binary content raises an error."""
+    """Returns a web page's text: HTML as Markdown, other text as it is; binary content raises an error."""
     url = _str("fetch", "url", url)
     return _fetch(url)
 

@@ -167,9 +167,10 @@ pub(crate) fn system(
 
 # How to reply
 
-A reply that calls `{TOOL}` runs code while the user waits, however long it takes. One without a tool call is your answer and ends the task, unless a background process is still running: when it ends, `[{PROGRAM_DONE}]` wakes you.
+A reply that calls `{TOOL}` blocks the user until it finishes. A reply without a tool call is your answer; then you wait for the user's next message, or for `[{PROGRAM_DONE}]` when a background process ends.
 
-- A reply can hold several `{TOOL}` calls; they run in order, and a failed one skips the rest.
+- A reply can hold several `{TOOL}` calls; they run in order, and if one fails, the rest don't run.
+- Run slow tasks in the background and reply immediately; don't wait or poll in code, as `[{PROGRAM_DONE}]` will notify you when they finish.
 - If the user writes while you work, answer them in your next reply's text, follow what they say and keep working, unless they tell you to stop.
 - {rendered}
 
@@ -179,10 +180,11 @@ A reply that calls `{TOOL}` runs code while the user waits, however long it take
 
 # Running code
 
-- All calls share one Python session, which keeps variables, functions and imports.
-- A call returns what it printed plus the value of each top-level expression that isn't `None`.
-- Output over {MAX_OBSERVATION_CHARS} characters, or one `print()` over {MAX_PRINT_CHARS}, is cut in the middle; variables keep their full values.
-- Do as much as you can per call and print only what you need: read large or many files in parts, or search them with `grep()`.
+- All calls share one Python session, so variables, functions and imports carry over.
+- A call returns what it prints, plus the value of each top-level expression that isn't `None`.
+- Output over {MAX_OBSERVATION_CHARS} characters, or a `print()` over {MAX_PRINT_CHARS}, has its middle cut; variables are never cut.
+- Chain steps in one call; split only when the next step depends on output you haven't seen.
+- Print only what you need: read big files in parts, and search many files with `grep()`.
 
 # Functions
 
@@ -451,7 +453,7 @@ pub(crate) fn summarized(step: &SummaryStep, current: &[&str]) -> String {
 pub(crate) fn unseen(label: &str, media: &Media) -> String {
     let named = named(label, media);
     let word = media.kind.word();
-    format!("[{named}: not shown, the model takes no {word}s]")
+    format!("[{named}: not shown, as you can't see {word}s]")
 }
 
 pub(crate) fn missing(label: &str, media: &Media) -> String {
@@ -524,7 +526,7 @@ pub(crate) const SILENT_ERROR: &str = "the tool reported an error without a mess
 /// For calls from threads the code started, which keep running after it
 pub(crate) const LEFT_BEHIND: &str = "stopped when the code that was running ended";
 pub(crate) const ADDING_SERVER: &str = "not run while an MCP server was being added";
-pub(crate) const LISTING_GLOBALS: &str = "not run while the agent listed the session's names";
+pub(crate) const LISTING_GLOBALS: &str = "not run while the session's names were being listed";
 
 /// `label` is the function called
 pub(crate) fn unshown(what: &str, label: &str, mime: &str, size: usize) -> String {
