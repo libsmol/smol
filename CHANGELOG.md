@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.15.0 - 2026-11-29
 
 - Memories are gone: `remember()`, `recall()` and `forget()`, the system
   prompt's Memories section with the newest global memories and the count of
