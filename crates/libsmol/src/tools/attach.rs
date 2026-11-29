@@ -166,7 +166,7 @@ pub(crate) fn attach(mention: &Mention, cwd: &Path, copies: &Path) -> Attachment
                 shown.push('/');
             }
             let going = AtomicBool::new(false);
-            match ls(path, false, &going) {
+            match ls(path, path, false, &going) {
                 Ok(names) => {
                     let names: Vec<_> = names.iter().map(|name| name.to_string_lossy()).collect();
                     Ok(names.join("\n"))

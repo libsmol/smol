@@ -149,19 +149,6 @@ pub(crate) fn system(
         true => format!("{RENDERED}, {SHOWN_IMAGES}."),
         false => format!("{RENDERED}."),
     };
-    // Only a client that declared `_smol/background` hands the programs that end after an answer a turn
-    let (answering, ending, programs) = match brief.background {
-        true => (
-            "is your answer",
-            format!("\n- Your answer ends the task unless a background program you started still runs: when it ends, you receive a `[{PROGRAM_DONE}]` message and finish the task."),
-            "- While a call runs, the user can only wait and can't talk to you, so run slow commands in the background and answer instead of waiting for or checking on them.".to_owned(),
-        ),
-        false => (
-            "is your answer and ends the task",
-            String::new(),
-            format!("- Calls have no time limit, so wait for commands in the call.\n- A program you don't wait for keeps running; when it ends, you receive a `[{PROGRAM_DONE}]` message, with the user's next message if you have already answered."),
-        ),
-    };
 
     let mut files = Vec::new();
     for text in &brief.instructions {
@@ -230,9 +217,9 @@ pub(crate) fn system(
 
 # How to reply
 
-A reply that calls `{TOOL}` runs code; one without a tool call {answering}.
+A reply that calls `{TOOL}` runs code while the user waits, however long it takes. One without a tool call is your answer and ends the task, unless a background process is still running: when it ends, `[{PROGRAM_DONE}]` wakes you.
 
-- A reply can hold several `{TOOL}` calls; they run in order, and a failed one skips the rest.{ending}
+- A reply can hold several `{TOOL}` calls; they run in order, and a failed one skips the rest.
 - If the user writes while you work, answer them in your next reply's text, follow what they say and keep working, unless they tell you to stop.
 - {rendered}
 
@@ -243,14 +230,13 @@ A reply that calls `{TOOL}` runs code; one without a tool call {answering}.
 # Running code
 
 - All calls share one Python session, which keeps variables, functions and imports.
-{programs}
 - A call returns what it printed plus the value of each top-level expression that isn't `None`.
 - Output over {MAX_OBSERVATION_CHARS} characters, or one `print()` over {MAX_PRINT_CHARS}, is cut in the middle; variables keep their full values.
 - Do as much as you can per call and print only what you need: read large or many files in parts, or search them with `grep()`.
 
 # Functions
 
-These need no import; this is a summary, and `help()` prints the rest.
+Prefer these to your own code for the same job; they need no import, and `help()` prints their full docs.
 
 ## Built-in
 
@@ -944,7 +930,7 @@ mod tests {
         };
         let mut briefs = Vec::new();
         for digest in &digests {
-            for flags in 0..16 {
+            for flags in 0..8 {
                 let instructions = match flags & 1 {
                     0 => Vec::new(),
                     _ => vec!["Reply in French".to_owned()],
@@ -958,7 +944,6 @@ mod tests {
                     skills,
                     digest: digest.clone(),
                     images_shown: flags & 4 != 0,
-                    background: flags & 8 != 0,
                 };
                 briefs.push(brief);
             }
@@ -984,7 +969,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases.len(), 1536);
+        assert_eq!(cases.len(), 768);
 
         for (servers, writable, brief, (image, video)) in cases {
             let takes = |kind| match kind {

@@ -114,8 +114,6 @@ pub(crate) struct Brief {
     pub(crate) skills: Vec<Skill>,
     pub(crate) digest: Digest,
     pub(crate) images_shown: bool,
-    /// The client declared `_smol/background`, so programs that end after an answer get a turn
-    pub(crate) background: bool,
 }
 
 struct Turn<'a> {

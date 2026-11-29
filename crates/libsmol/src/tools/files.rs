@@ -15,9 +15,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_GREP_BYTES: usize = 32 * 1024 * 1024;
 
-/// Once `stop` is set it returns early with a result nobody reads
+/// Names are relative to `base`, or whole outside it, and once `stop` is set it returns early
+/// with a result nobody reads
 pub(crate) fn ls(
     root: &Path,
+    base: &Path,
     recursive: bool,
     stop: &AtomicBool,
 ) -> Result<Vec<OsString>, ToolError> {
@@ -25,7 +27,9 @@ pub(crate) fn ls(
     let failed = |e| ToolError::os("list", &shown, e);
     // Read it even when recursing to report a missing path or a non-directory
     let entries = fs::read_dir(root).map_err(failed)?;
-    let named = |relative: &Path, full: &Path| {
+    // The slash goes on after the prefix is stripped, which would drop it
+    let named = |full: &Path| {
+        let relative = full.strip_prefix(base).unwrap_or(full);
         let mut name = raw(relative);
         if full.is_dir() {
             name.push("/");
@@ -39,21 +43,18 @@ pub(crate) fn ls(
             if stop.load(Ordering::Relaxed) {
                 break;
             }
-            let full = entry.path();
-            let relative = full.strip_prefix(root).unwrap_or(full);
-            if relative.as_os_str().is_empty() {
+            // The walk starts with the root itself
+            if entry.depth() == 0 {
                 continue;
             }
-            let name = named(relative, full);
+            let name = named(entry.path());
             names.push(name);
         }
     } else {
         for entry in entries {
             let entry = entry.map_err(failed)?;
-            let file = entry.file_name();
-            let relative = Path::new(&file);
             let full = entry.path();
-            let name = named(relative, &full);
+            let name = named(&full);
             names.push(name);
         }
     }
@@ -255,7 +256,7 @@ mod tests {
 
     fn listed(root: &Path, recursive: bool) -> Vec<OsString> {
         let going = AtomicBool::new(false);
-        ls(root, recursive, &going).expect("ls")
+        ls(root, root, recursive, &going).expect("ls")
     }
 
     #[test]
@@ -281,6 +282,13 @@ mod tests {
 
         let build = dir.join("build");
         assert_eq!(listed(&build, true), ["out.o"]);
+
+        // ls() gives the code paths it can open, as grep() does
+        let going = AtomicBool::new(false);
+        let deep = dir.join("deep");
+        let joined = ls(&deep, Path::new("."), false, &going).expect("ls");
+        let file = deep.join("résumé.txt");
+        assert_eq!(joined, [raw(&file)]);
         fs::remove_dir_all(&dir).ok();
     }
 

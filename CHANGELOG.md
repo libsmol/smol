@@ -7,6 +7,32 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- The system prompt no longer tells the model to run slow commands in the
+  background or spells out how programs left running report back. It opens
+  with "A reply that calls `eval` runs code while the user waits, however long
+  it takes. One without a tool call is your answer and ends the task, unless a
+  background process is still running: when it ends, `[Program done]` wakes
+  you.", the same whether or not the client declared `_smol/background`. Side
+  by side with the wording before it on 98 tasks each, deepseek passed 94
+  against 97 and grok 97 against 97. Asked to run a one-minute benchmark, the
+  models waited for it in the call and answered first in 1 of 40 runs against
+  24, with 1.3 to 1.6 calls before the answer against 3.0 to 4.0. Asked to do
+  something else while it ran, they still started it in the background in all
+  40 runs, and a server that never ends went to the background in all 40 runs
+  of both wordings.
+- The Functions section opens with "Prefer these to your own code for the same
+  job; they need no import, and `help()` prints their full docs." Side by side
+  on 62 tasks per model, the models listed folders with their own code 10
+  times against 24 and sent their own HTTP requests 2 times against 9 while
+  tracing code and fetching pages, and passed 119 against 122, the failures
+  being dropped streams and answers the checks misread.
+- `ls()` gives paths `open()` takes, so `ls('src')` gives `'src/a.py'` as
+  `grep()` does, where it gave `'a.py'`.
+- The docs of `grep()` say its line numbers are 1-based, that the list shows
+  grouped by file, and that the pattern is always a Rust regex.
+
 ## 0.14.1 - 2026-11-25
 
 - The system prompt opens with "You complete tasks by running Python code with

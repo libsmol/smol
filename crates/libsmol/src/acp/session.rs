@@ -247,7 +247,6 @@ pub(crate) async fn open(opening: Opening, mut inbox: UnboundedReceiver<Message>
             skills,
             digest,
             images_shown: declared.images,
-            background: declared.background,
         };
         let agent = Agent {
             model: Arc::from(built),

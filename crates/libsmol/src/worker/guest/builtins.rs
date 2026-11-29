@@ -14,7 +14,7 @@ use serde_json::{json, Map};
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -49,7 +49,8 @@ pub(crate) fn builtins(
 /// Paths use the filesystem encoding, matching `os.listdir` and `open()` on non-UTF-8 names
 #[pyfunction]
 fn list(py: Python<'_>, path: PathBuf, recursive: bool) -> PyResult<Vec<OsString>> {
-    let listed = blocking(py, move |stop| ls(&path, recursive, stop))?;
+    let listing = move |stop: &AtomicBool| ls(&path, Path::new("."), recursive, stop);
+    let listed = blocking(py, listing)?;
     finish(py, listed)
 }
 
