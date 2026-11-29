@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.15.1 - 2026-11-29
 
 - The sandbox moves out of the Environment list of the system prompt into a
   `## Sandbox` section of its own below it, which lists the folders the code
