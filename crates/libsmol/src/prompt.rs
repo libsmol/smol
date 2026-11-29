@@ -150,13 +150,13 @@ pub(crate) fn system(
     let cwd = cwd.display();
     let sandbox = match writable {
         Some(writable) => {
-            let mut places = vec![format!("`{cwd}`")];
+            let mut places = vec![format!("- `{cwd}`")];
             for path in writable {
-                let place = format!("`{}`", path.display());
+                let place = format!("- `{}`", path.display());
                 places.push(place);
             }
-            let places = places.join(", ");
-            format!("\n- Sandbox: writing outside {places}, the venv and `$TMPDIR` (used by `tempfile`), or reading some private files, raises `PermissionError`; if a tool can't write its cache, rerun it with the cache in `$TMPDIR`.")
+            let places = places.join("\n");
+            format!("\n\n## Sandbox\n\nYour code can write only in:\n{places}\n- `$TMPDIR` (used by `tempfile`)\n\nWriting anywhere else, or reading some private files, raises `PermissionError`. If a tool can't write its cache, rerun it with the cache in `$TMPDIR`.")
         }
         None => String::new(),
     };
@@ -199,8 +199,8 @@ Prefer these to your own code for the same job; they need no import, and `help()
 # Environment
 
 - Your code runs on the user's computer ({OS}) in `{cwd}`.
-- Python: CPython {PYTHON_VERSION} in a venv kept for this folder; packages you install import right away.{sandbox}
-- Today is {date} (UTC).",
+- Python: CPython {PYTHON_VERSION} in a venv kept for this folder; packages you install import right away.
+- Today is {date} (UTC).{sandbox}",
     )
 }
 
@@ -918,6 +918,11 @@ mod tests {
             assert_eq!(text.contains("\nview(path)"), image || video, "{text}");
             assert_eq!(text.contains(SHOWN_IMAGES), brief.images_shown, "{text}");
             assert_eq!(text.contains("/.cargo/registry`"), registered, "{text}");
+            assert_eq!(
+                text.contains("\n## Sandbox\n"),
+                writable.is_some(),
+                "{text}"
+            );
         }
     }
 }

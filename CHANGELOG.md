@@ -7,6 +7,14 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- The sandbox moves out of the Environment list of the system prompt into a
+  `## Sandbox` section of its own below it, which lists the folders the code
+  can write one per line, then says that writing anywhere else or reading some
+  private files raises `PermissionError`, and to rerun a tool that can't write
+  its cache with the cache in `$TMPDIR`.
+
 ## 0.15.0 - 2026-11-29
 
 - Memories are gone: `remember()`, `recall()` and `forget()`, the system
