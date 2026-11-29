@@ -3,7 +3,6 @@ use crate::prompt::{self, ADDING_SERVER, LEFT_BEHIND, LISTING_GLOBALS, NO_SERVER
 use crate::spawn::{Clip, Output, Process, SHOWN_EVERY};
 use crate::steps::{CallError, DoneStep, MAX_OBSERVATION_CHARS};
 use crate::tools::mcp::Server;
-use crate::tools::memories::Memories;
 use crate::utils::{cut_inline, new_id, Interrupt, Reply};
 use crate::worker::workplace::Workplace;
 use crate::worker::{
@@ -87,8 +86,6 @@ pub(crate) struct Worker {
     live: Option<Live>,
     workplace: Workplace,
     interrupt: Interrupt,
-    /// Answers the memory functions the code calls
-    memories: Memories,
     functions: Vec<Function>,
     restarted: bool,
 }
@@ -165,13 +162,11 @@ impl Worker {
     pub(crate) async fn new(
         interrupt: &Interrupt,
         workplace: Workplace,
-        memories: Memories,
         restarted: bool,
     ) -> Result<Self> {
         let mut worker = Self {
             workplace,
             interrupt: interrupt.clone(),
-            memories,
             functions: Vec::new(),
             restarted,
             live: None,
@@ -502,30 +497,20 @@ impl Worker {
                 Event::Call(number, call) => (number, call),
             };
 
-            let calling = match call {
-                WorkerCall::Tool {
-                    server,
-                    tool,
-                    args,
-                    called,
-                } => {
-                    let found = servers.iter().find(|added| added.name == server);
-                    match found {
-                        Some(added) => (added.server.call)(tool, args, called),
-                        None => {
-                            let reply = Err(NO_SERVER.to_owned());
-                            let called = Called::from(reply);
-                            let ready = future::ready(called);
-                            Box::pin(ready)
-                        }
-                    }
-                }
-                WorkerCall::Memory(call) => {
-                    let memories = self.memories.clone();
-                    Box::pin(async move {
-                        let reply = memories.answer(call).await;
-                        Called::from(reply)
-                    })
+            let WorkerCall::Tool {
+                server,
+                tool,
+                args,
+                called,
+            } = call;
+            let found = servers.iter().find(|added| added.name == server);
+            let calling = match found {
+                Some(added) => (added.server.call)(tool, args, called),
+                None => {
+                    let reply = Err(NO_SERVER.to_owned());
+                    let called = Called::from(reply);
+                    let ready = future::ready(called);
+                    Box::pin(ready)
                 }
             };
             let abort = live.calls.spawn(async move { (number, calling.await) });
@@ -820,7 +805,6 @@ pub(crate) mod tests {
     use crate::steps::{CallError, MAX_OBSERVATION_CHARS};
     use crate::tests::{cancel_soon, temp_dir, write_file, Temp};
     use crate::tools::mcp::Server;
-    use crate::tools::memories::Memories;
     use crate::utils::{block_on, new_id, truncated, Interrupt};
     use crate::worker::host::{Added, Called, Calling, Worker, STOP_WAIT};
     use crate::worker::workplace::tests::opened;
@@ -900,8 +884,7 @@ pub(crate) mod tests {
     fn build(interrupt: Interrupt, cwd: PathBuf) -> Temp<Tried> {
         let dir = temp_dir("session");
         let workplace = opened(&cwd, &dir, &Access::default());
-        let memories = Memories::new(&dir, &cwd);
-        let building = Worker::new(&interrupt, workplace, memories, false);
+        let building = Worker::new(&interrupt, workplace, false);
         let worker = block_on(building).expect("worker");
 
         let value = Tried {
@@ -1271,21 +1254,6 @@ pub(crate) mod tests {
         let output = worker.eval("import pickle\npickle.loads(pickle.dumps(square))(3)");
         assert_eq!(output.error, None);
         assert_eq!(output.printed, "9");
-    }
-
-    /// The memory functions reach the session's memories through the agent
-    #[test]
-    fn memories_answered() {
-        let mut worker = fresh();
-        let code = "i = remember('Uses tabs in the café menu')\n\
-             print(recall('tabs') == [(i, 'Uses tabs in the café menu')])\n\
-             forget(i)\n\
-             print(recall('tabs'))\n\
-             try:\n    forget(i)\nexcept ValueError as error:\n    print(type(error).__name__)";
-        let output = worker.eval(code);
-
-        assert_eq!(output.error, None);
-        assert_eq!(output.printed, "True\n[]\nValueError");
     }
 
     /// Dropping a stream made on fd 1 closes the fd, which a file opened next would take

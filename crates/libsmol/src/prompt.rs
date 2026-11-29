@@ -5,7 +5,6 @@ use crate::steps::{
     exit_code, AgentStep, Call, CallError, Content, DoneStep, Exit, MemoryStep, ShellStep,
     StepError, SummaryStep, TaskStep, MAX_OBSERVATION_CHARS,
 };
-use crate::tools::memories::MAX_MEMORY_CHARS;
 use crate::utils::truncated;
 use crate::worker::host::Added;
 use crate::worker::{Function, Globals, Variable, MAX_PRINT_CHARS};
@@ -27,14 +26,6 @@ pub(crate) const UPDATE: &str = "Task update";
 const RULES: &str = "- Never make up data or functions; check unfamiliar ones with `help()`.
 - Do the task instead of describing it.
 - Report only results you obtained, and say what failed or is uncertain.";
-const OUTLASTING: &str = "Memories carry over to later sessions: project ones in this project, global ones in every project.";
-const REMEMBERING: &str = "## Rules
-
-- `remember()` what the user asks you to, lasting preferences and corrections they state, and what took you tries to find out, such as how to build or test.
-- Skip secrets, progress, results, what is installed and what the code does: they must not be kept, are in the files or go stale.
-- Save each in the user's language as soon as you learn it, as one instruction a later session can follow on its own.
-- Make it global (`project=False`) if it is about the user, project if it is about this project.
-- What the user says now and what you see override memories: `forget()` any memory, listed or recalled, that is wrong, outdated, repeated or against these rules, and save the correction, if any.";
 
 const RENDERED: &str = "The user sees your text rendered as Markdown";
 /// Only for clients that declared `_smol/images`
@@ -58,14 +49,6 @@ pub(crate) fn done(step: &DoneStep) -> String {
 /// Also how the user sees the programs that ended while no turn ran
 pub(crate) fn program(program: &Program) -> String {
     format!("pid {}: {}", program.pid, program.command)
-}
-
-/// Errors of `remember()` and `forget()` go unlabeled, as the worker labels them with the function
-pub(crate) const NO_MEMORY: &str = "no such memory";
-pub(crate) const EMPTY_MEMORY: &str = "text is empty";
-
-pub(crate) fn long_memory(count: usize) -> String {
-    format!("{count} characters, over the {MAX_MEMORY_CHARS}-character limit")
 }
 
 const VIEW: &str = "view";
@@ -178,39 +161,6 @@ pub(crate) fn system(
         None => String::new(),
     };
 
-    let memories = &brief.digest;
-    let mut lines = Vec::new();
-    for memory in &memories.newest {
-        let text = one_line(&memory.text);
-        let line = format!("- [{}] {text}", memory.id);
-        lines.push(line);
-    }
-    let mut kept = vec![OUTLASTING.to_owned()];
-    if !lines.is_empty() {
-        let shown = lines.len();
-        let heading = match memories.global > shown {
-            true => format!(
-                "Global memories, newest {shown} of {} (`recall()` finds the rest):",
-                memories.global
-            ),
-            false => "Global memories:".to_owned(),
-        };
-        let lines = lines.join("\n");
-        let listed = format!("{heading}\n{lines}");
-        kept.push(listed);
-    }
-    let counted = match memories.here {
-        0 => None,
-        1 => Some("1 memory".to_owned()),
-        count => Some(format!("{count} memories")),
-    };
-    if let Some(counted) = counted {
-        let here = format!("This project has {counted} of its own, not listed here; before starting a task, `recall()` its key words.");
-        kept.push(here);
-    }
-    kept.push(REMEMBERING.to_owned());
-    let kept = kept.join("\n\n");
-
     let date = Utc::now().format("%Y-%m-%d");
     format!(
         "You complete tasks by running Python code with `{TOOL}`, your only tool.
@@ -242,11 +192,7 @@ Prefer these to your own code for the same job; they need no import, and `help()
 
 ```python
 {stubs}
-```{listed}{skills}
-
-# Memories
-
-{kept}{instructions}
+```{listed}{skills}{instructions}
 
 # Environment
 
@@ -254,13 +200,6 @@ Prefer these to your own code for the same job; they need no import, and `help()
 - Python: CPython {PYTHON_VERSION} in a venv kept for this folder; packages you install import right away.{sandbox}
 - Today is {date} (UTC).",
     )
-}
-
-/// Line breaks would end a list item
-fn one_line(text: &str) -> String {
-    let lines = text.lines().map(str::trim);
-    let lines: Vec<&str> = lines.filter(|line| !line.is_empty()).collect();
-    lines.join(" ")
 }
 
 /// `takes` tells the media the model takes, and the rest is a note
@@ -857,21 +796,11 @@ mod tests {
     use crate::model::MediaKind;
     use crate::prompt::{system, SHOWN_IMAGES};
     use crate::tools::mcp::Server;
-    use crate::tools::memories::Digest;
     use crate::worker::host::{Added, Calling};
     use crate::worker::Function;
-    use reaper::wire::Memory;
     use serde_json::{Map, Value};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
-
-    fn global(id: i64, text: &str) -> Memory {
-        Memory {
-            id,
-            text: text.to_owned(),
-            project: false,
-        }
-    }
 
     /// Checks the layout every combination of the optional parts renders to
     #[test]
@@ -905,48 +834,27 @@ mod tests {
         let writables: [Option<&[PathBuf]>; 3] = [None, Some(&[]), Some(&registry)];
         let media = [(false, false), (true, false), (false, true), (true, true)];
 
-        let newest = vec![global(7, "Writes résumés in French")];
-        let digests = [
-            Digest::default(),
-            Digest {
-                newest: newest.clone(),
-                global: 1,
-                here: 0,
-            },
-            Digest {
-                newest,
-                global: 14,
-                here: 3,
-            },
-            Digest {
-                here: 1,
-                ..Digest::default()
-            },
-        ];
         let skill = Skill {
             name: "weekly".to_owned(),
             description: "Write the weekly report".to_owned(),
             path: PathBuf::from("/home/zoë/.smol/skills/weekly/SKILL.md"),
         };
         let mut briefs = Vec::new();
-        for digest in &digests {
-            for flags in 0..8 {
-                let instructions = match flags & 1 {
-                    0 => Vec::new(),
-                    _ => vec!["Reply in French".to_owned()],
-                };
-                let skills = match flags & 2 {
-                    0 => Vec::new(),
-                    _ => vec![skill.clone()],
-                };
-                let brief = Brief {
-                    instructions,
-                    skills,
-                    digest: digest.clone(),
-                    images_shown: flags & 4 != 0,
-                };
-                briefs.push(brief);
-            }
+        for flags in 0..8 {
+            let instructions = match flags & 1 {
+                0 => Vec::new(),
+                _ => vec!["Reply in French".to_owned()],
+            };
+            let skills = match flags & 2 {
+                0 => Vec::new(),
+                _ => vec![skill.clone()],
+            };
+            let brief = Brief {
+                instructions,
+                skills,
+                images_shown: flags & 4 != 0,
+            };
+            briefs.push(brief);
         }
 
         let order = [
@@ -955,7 +863,6 @@ mod tests {
             "# Running code",
             "# Functions",
             "# Skills",
-            "# Memories",
             "# Instructions",
             "# Environment",
         ];
@@ -969,7 +876,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases.len(), 768);
+        assert_eq!(cases.len(), 192);
 
         for (servers, writable, brief, (image, video)) in cases {
             let takes = |kind| match kind {
@@ -996,7 +903,7 @@ mod tests {
             }
             let sorted = seen.windows(2).all(|pair| pair[0] < pair[1]);
             assert!(sorted, "{text}");
-            for required in [0, 1, 2, 3, 5, 7] {
+            for required in [0, 1, 2, 3, 6] {
                 assert!(seen.contains(&required), "{text}");
             }
 

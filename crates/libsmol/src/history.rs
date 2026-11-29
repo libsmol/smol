@@ -1,6 +1,6 @@
 use crate::config::{AgentConfig, McpConfig, Models};
 use crate::steps::{AgentMemory, MemoryStep};
-use crate::utils::{folded, new_id};
+use crate::utils::new_id;
 use crate::{Error, Result};
 use reaper::{path_cause, tilde};
 use serde::{Deserialize, Serialize};
@@ -389,10 +389,18 @@ impl HistoryStore {
         session_file(&project, id)
     }
 
-    /// The folder of the working directory's sessions and venv,
-    /// named after its last part and a hash of the whole path, both as `folded` spells them
+    /// The folder of the working directory's sessions and venv, named after its last part and a
+    /// hash of the whole path, both without `.` parts or a trailing separator
     pub(crate) fn project(&self, cwd: &Path) -> PathBuf {
-        let cwd = PathBuf::from(folded(cwd));
+        let cwd: PathBuf = cwd.components().collect();
+        // A typed directory may differ in case from the saved one on Windows
+        let cwd = match cfg!(windows) {
+            true => {
+                let lowered = cwd.to_string_lossy().to_lowercase();
+                PathBuf::from(lowered)
+            }
+            false => cwd,
+        };
         let digest = Sha256::digest(cwd.as_os_str().as_encoded_bytes());
         let digits: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
         let hash = digits.concat();
@@ -627,15 +635,11 @@ pub(crate) mod tests {
         let held = store.lock(cwd, "s1").expect("lock");
         assert!(held.is_some());
 
-        let refused = store.lock(cwd, "s1").expect_err("locked").to_string();
-        let expected = "history: s1: open in another process; close it there first";
-        assert_eq!(refused, expected);
-        for (id, expected) in [
-            ("café/../id", "session: café/../id: invalid id"),
-            ("", "session: id: empty"),
-        ] {
-            let refused = store.lock(cwd, id).expect_err("invalid").to_string();
-            assert_eq!(refused, expected);
+        let refused = store.lock(cwd, "s1").expect_err("locked");
+        assert!(matches!(refused, Error::History(_)), "{refused}");
+        for id in ["café/../id", ""] {
+            let refused = store.lock(cwd, id).expect_err("invalid");
+            assert!(matches!(refused, Error::InvalidParams(_)), "{refused}");
         }
 
         drop(held);

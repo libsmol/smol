@@ -9,6 +9,13 @@ but their files stay in `~/.smol/projects` untouched.
 
 ## Unreleased
 
+- Memories are gone: `remember()`, `recall()` and `forget()`, the system
+  prompt's Memories section with the newest global memories and the count of
+  the project's, and smol's `:memory` list. What should outlast a session goes
+  in `AGENTS.md`: `~/.smol/AGENTS.md` for every project and a project's own for
+  that project. `~/.smol/memory.db` is no longer read and stays on disk until
+  you delete it.
+- ACP: `_smol/memories` and `_smol/forget` are gone.
 - The system prompt no longer tells the model to run slow commands in the
   background or spells out how programs left running report back. It opens
   with "A reply that calls `eval` runs code while the user waits, however long

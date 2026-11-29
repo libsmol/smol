@@ -500,10 +500,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             items.push(ListItem::new(line));
         }
         let pointer = Span::styled("❯ ", PINK);
-        let selected = match app.marked() {
-            true => BOLD.fg(theme::RED).bg(theme::LINE),
-            false => BOLD.bg(theme::LINE),
-        };
+        let selected = BOLD.bg(theme::LINE);
         let list = List::new(items)
             .block(block)
             .highlight_symbol(pointer)
@@ -529,11 +526,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         vec![Span::styled(text, style)]
     } else if let Some(highlighted) = highlighted {
         let choice = &app.choices[highlighted];
-        let text = match (app.marked(), choice.forgets(), choice.submits()) {
-            (true, _, _) => "enter forget · esc keep",
-            (false, true, _) => "↑↓ select · del forget · esc close",
-            (false, false, true) => "↑↓ select · tab complete · enter run · esc close",
-            (false, false, false) => "↑↓ select · tab/enter complete · esc close",
+        let text = match choice.submits() {
+            true => "↑↓ select · tab complete · enter run · esc close",
+            false => "↑↓ select · tab/enter complete · esc close",
         };
         keys(text)
     } else {

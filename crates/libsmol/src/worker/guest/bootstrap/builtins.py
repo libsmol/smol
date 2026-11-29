@@ -90,8 +90,7 @@ def _builtin(function):
     builtin.__name__ = function.__name__
     builtin.__qualname__ = function.__qualname__
     builtin.__signature__ = signature
-    # The agent sets these values too, so docs name them in braces
-    builtin.__doc__ = function.__doc__.format(chars=_MAX_MEMORY_CHARS, recalled=_MAX_RECALLED)
+    builtin.__doc__ = function.__doc__
     builtin._smol_header = header
     return builtin
 
@@ -267,37 +266,6 @@ def view(path: str | _os.PathLike) -> None:
     absolute = _os.path.abspath(path)
     _view(path, absolute)
 
-def _asked(method, params):
-    try:
-        return _ask(method, params)
-    except (TypeError, ValueError) as exc:
-        raise type(exc)(f"{method}: {exc}") from None
-
-@_builtin
-def remember(text: str, project: bool = True) -> int:
-    """Saves a memory of at most {chars} characters for this project, or global with project=False, and returns its id."""
-    text = _str("remember", "text", text)
-    project = bool(project)
-    return _asked("remember", {"text": text, "project": project})
-
-@_builtin
-def recall(query: str = "") -> list[tuple[int, str]]:
-    """Up to {recalled} (id, text) of this project's and global memories that match any word of query, best first; the newest if none match."""
-    query = _str("recall", "query", query)
-    found = _asked("recall", {"query": query})
-    return [(id, text) for id, text in found]
-
-@_builtin
-def forget(id: int) -> None:
-    """Deletes the memory with this id."""
-    if isinstance(id, bool) or not isinstance(id, int):
-        kind = type(id).__name__
-        raise TypeError(f"forget: id must be int, not {kind}")
-    # The agent keeps ids in 64 bits, so a larger one names no memory
-    if not -2**63 <= id < 2**63:
-        raise ValueError(f"forget: {_NO_MEMORY}")
-    _asked("forget", {"id": id})
-
 @_builtin
 def help(request: object) -> None:
     """Prints the signature and docs of an object or dotted name such as 'json.loads', MCP servers included.
@@ -369,7 +337,7 @@ def help(request: object) -> None:
     print(text, limit=None)
 
 _FUNCTIONS = []
-for _function in [edit, ls, grep, fetch, view, remember, recall, forget, help]:
+for _function in [edit, ls, grep, fetch, view, help]:
     _name = _function.__qualname__
     _header = _function._smol_header
     _summary = _inspect.getdoc(_function).split("\n\n")[0]

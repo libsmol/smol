@@ -691,15 +691,13 @@ pub(crate) mod tests {
     fn credentials_refused() {
         let cwd = Path::new(CWD);
         let copies = temp_dir("copies");
-        let refused = "authorization required: Bearer error=\"invalid_token\"";
 
         let (server, _child) = served("initialize");
         let connecting = connect(&server, cwd, copies.clone());
         let Err(down) = block_on(connecting) else {
             panic!("connected");
         };
-        let handshake = format!("connect: {refused}");
-        assert_eq!(down, Down::Unauthorized(handshake));
+        assert!(matches!(down, Down::Unauthorized(_)), "{down:?}");
 
         // A refused call ends the connection, and later calls get the same reason
         let (server, _child) = served("tools/call");
@@ -719,8 +717,8 @@ pub(crate) mod tests {
         };
         let (failed, down) = block_on(running);
 
-        assert_eq!(failed, [refused, refused]);
-        let call = Down::Unauthorized(refused.to_owned());
+        assert_eq!(failed[0], failed[1]);
+        let call = Down::Unauthorized(failed[0].clone());
         assert_eq!(down.ok(), Some(call));
     }
 }

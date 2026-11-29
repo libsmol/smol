@@ -11,8 +11,8 @@ use agent_client_protocol_schema::v1::{
 use agent_client_protocol_schema::ProtocolVersion;
 use anyhow::{anyhow, bail, Result};
 use reaper::wire::{
-    Addressed, Forget, McpState, McpStatus, Memories, Memory, Notice, Program, Programs, Queued,
-    Servers, Shell, BACKGROUND, FORGET, IMAGES, MCP, MEMORIES, NOTICE, PROGRAMS, QUEUED, SHELL,
+    Addressed, McpState, McpStatus, Notice, Program, Programs, Queued, Servers, Shell, BACKGROUND,
+    IMAGES, MCP, NOTICE, PROGRAMS, QUEUED, SHELL,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -575,24 +575,6 @@ impl Client {
         let request = ListSessionsRequest::new().cwd(cwd);
         let listed: ListSessionsResponse = self.connection.call(method, request)?;
         Ok(listed.sessions)
-    }
-
-    pub(crate) fn memories(&self, session: &str) -> Result<Vec<Memory>> {
-        let params = Addressed {
-            session_id: session.to_owned(),
-            body: (),
-        };
-        let listed: Memories = self.connection.call(MEMORIES, params)?;
-        Ok(listed.memories)
-    }
-
-    pub(crate) fn forget(&self, session: &str, id: i64) -> Result<()> {
-        let params = Addressed {
-            session_id: session.to_owned(),
-            body: Forget { id },
-        };
-        let _: Value = self.connection.call(FORGET, params)?;
-        Ok(())
     }
 
     pub(crate) fn prompt(&self, session: &str, blocks: Vec<ContentBlock>) {

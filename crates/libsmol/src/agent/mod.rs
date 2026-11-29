@@ -9,7 +9,6 @@ use crate::steps::{
     TaskStep, Usage,
 };
 use crate::tools::attach::{attach, Mention};
-use crate::tools::memories::Digest;
 use crate::utils::Interrupt;
 use crate::worker::host::{Added, Worker};
 use crate::worker::workplace::Workplace;
@@ -112,7 +111,6 @@ pub(crate) struct Agent {
 pub(crate) struct Brief {
     pub(crate) instructions: Vec<String>,
     pub(crate) skills: Vec<Skill>,
-    pub(crate) digest: Digest,
     pub(crate) images_shown: bool,
 }
 
@@ -480,7 +478,6 @@ pub(crate) mod tests {
     use crate::steps::{AgentMemory, MemoryStep};
     use crate::tests::{content, temp_dir, Temp};
     use crate::tools::attach::tests::mentioned;
-    use crate::tools::memories::Memories;
     use crate::utils::{block_on, Interrupt};
     use crate::worker::host::Worker;
     use crate::worker::workplace::tests::opened;
@@ -711,8 +708,7 @@ pub(crate) mod tests {
         let cwd = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let dir = temp_dir("session");
         let workplace = opened(&cwd, &dir, &Access::default());
-        let memories = Memories::new(&dir, &cwd);
-        let starting = Worker::new(&interrupt, workplace, memories, false);
+        let starting = Worker::new(&interrupt, workplace, false);
         let worker = block_on(starting).expect("worker");
 
         let agent = Agent {

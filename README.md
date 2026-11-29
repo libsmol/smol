@@ -33,9 +33,9 @@ A real run with DeepSeek on smol's own source:
 - **Standard ACP.** `libsmol` speaks the
   [Agent Client Protocol](https://agentclientprotocol.com), so Zed or any other
   ACP client can drive it; `smol` is just one such client. The few extras that
-  ACP has no message for (`!` commands, queued updates, listing and forgetting
-  memories, a client that shows the images an answer links) use `_smol/`
-  extensions, which other clients ignore as the protocol requires.
+  ACP has no message for (`!` commands, queued updates, a client that shows the
+  images an answer links) use `_smol/` extensions, which other clients ignore
+  as the protocol requires.
 
 > [!WARNING]
 > **The sandbox guards your credentials and keeps other files from being
@@ -197,7 +197,6 @@ Run `smol` in the directory you want to work in, then type a task.
 | `:model <name>` | Switch the model. `:model` lists them. |
 | `:effort <level>` | Switch the reasoning effort among the model's `efforts`. `:effort` lists them. |
 | `:mcp <on\|off> <server>` | Turn an MCP server on (again) or off. `:mcp` lists them. |
-| `:memory` | List the project's and the global memories; `del` then `enter` forgets the selected one. |
 | `:quit` | Quit. |
 
 `smol "<task>"` starts with a task, `smol --resume latest` resumes the last
@@ -249,26 +248,15 @@ functions:
 
 | Function | |
 | --- | --- |
-| `ls(path=".", recursive=False)` | List a directory; recursive listing skips `.git` and `.gitignore`d paths. |
+| `ls(path=".", recursive=False)` | List a directory as paths `open()` takes; recursive listing skips `.git` and `.gitignore`d paths. |
 | `grep(pattern, path=".", glob=None, context=0)` | Search files with a Rust regex, skipping `.gitignore`d and binary files; results print grouped by file like ripgrep, with `context` lines around each match. |
 | `edit(path, old, new)` | Replace text that appears exactly once in a file. |
 | `fetch(url)` | Get a web page as Markdown. |
 | `view(path)` | Show an image or video to the model (offered only when the model takes media). |
-| `remember(text, project=True)` | Keep a memory of up to 150 characters for this project, or with `project=False` a global one, and return its id. |
-| `recall(query="")` | Up to 10 of this project's and the global memories as `(id, text)`: those that best match the words of `query`, or the newest if none match. |
-| `forget(id)` | Delete a memory. |
 | `help(name)` | Print a function's signature and docs, including code defined in earlier steps. |
 
 MCP tools appear as Python objects named after their server, for example
 `github.search_issues(query="...")`.
-
-Memories outlast sessions in `~/.smol/memory.db`, which the code reaches only
-through these functions. A project is the session's working directory. When
-a session opens, its system prompt lists the 10 newest global memories and
-says how many the project has, which the model finds with `recall()`; words
-are matched whole, Chinese ones too. In smol, `:memory` lists the memories a
-session sees, and `del` then `enter` forgets the selected one; deleting the
-file forgets everything.
 
 Programs the code leaves running, such as a build, a download or a server, go
 on after the call and don't keep the turn open. The model hears of each one
@@ -383,7 +371,11 @@ Linux kernels it also names what stays open.
 
 When a session opens, `AGENTS.md` (or `CLAUDE.md`) is read from the
 configuration directory and from every directory from the filesystem root down
-to the working directory, and added to the system prompt.
+to the working directory, and added to the system prompt. They hold what
+should outlast a session: `~/.smol/AGENTS.md` your preferences for every
+project, and a project's own `AGENTS.md` its conventions, commands and
+pitfalls. The code can edit files in the working directory but not in the
+configuration directory, so `~/.smol/AGENTS.md` is yours to write.
 
 Skills are folders with a `SKILL.md` whose front matter has a `description`
 (and optionally a `name`):

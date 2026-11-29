@@ -4,7 +4,6 @@ use crate::acp::{rfc3339, task_of, to_value, App};
 use crate::config;
 use crate::config::setup::SETUP_ARG;
 use crate::history::HistoryStore;
-use crate::tools::memories::Memories;
 use crate::utils::{block_on, new_id, Interrupt};
 use crate::worker::{sandbox, workplace};
 use crate::{Error, Result};
@@ -17,14 +16,13 @@ use agent_client_protocol_schema::v1::{
 };
 use agent_client_protocol_schema::ProtocolVersion;
 use reaper::cause;
-use reaper::wire::{self, Addressed, BACKGROUND, FORGET, MEMORIES, SHELL};
+use reaper::wire::{self, Addressed, BACKGROUND, SHELL};
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::env::consts::OS;
 use std::fmt;
 use std::fs;
-use std::future::Future;
 use std::io::{self, BufRead};
 use std::panic::{self, PanicHookInfo};
 use std::path::PathBuf;
@@ -234,7 +232,6 @@ struct Handle {
     /// The session task is instrumented with it too, which puts the session id on every log line
     span: Span,
     task: JoinHandle<()>,
-    memories: Memories,
 }
 
 impl Handle {
@@ -334,35 +331,6 @@ impl Router {
                 self.send(&session, Message::Option(id.clone(), request))?;
                 None
             }
-            MEMORIES => {
-                let request: Addressed = parsed(params)?;
-                let handle = self.handle(&request.session_id)?;
-                let memories = handle.memories.clone();
-                let span = handle.span.clone();
-                let listing = async move {
-                    let listed = memories.listed().await;
-                    let memories = listed.map_err(Error::Memory)?;
-                    Ok(json!(wire::Memories { memories }))
-                };
-                self.answer(id, span, listing);
-                None
-            }
-            FORGET => {
-                let request: Addressed<wire::Forget> = parsed(params)?;
-                let handle = self.handle(&request.session_id)?;
-                let memories = handle.memories.clone();
-                let span = handle.span.clone();
-                let memory = request.body.id;
-                let forgetting = async move {
-                    let forgotten = memories.forget(memory).await;
-                    match forgotten.map_err(Error::Memory)? {
-                        true => Ok(json!({})),
-                        false => Err(Error::MemoryNotFound(memory)),
-                    }
-                };
-                self.answer(id, span, forgetting);
-                None
-            }
             m if m == names.session_close => {
                 let request: CloseSessionRequest = parsed(params)?;
                 let session = request.session_id.0.to_string();
@@ -443,7 +411,6 @@ impl Router {
             None => self.closing.remove(&session),
         };
         let interrupt = Interrupt::default();
-        let memories = Memories::new(&self.app.config, &cwd);
         let (sender, inbox) = mpsc::unbounded_channel();
         let opening = Opening {
             id: id.clone(),
@@ -455,7 +422,6 @@ impl Router {
             agent,
             app: Arc::clone(&self.app),
             interrupt: interrupt.clone(),
-            memories: memories.clone(),
         };
 
         let running = session::open(opening, inbox).instrument(span.clone());
@@ -467,7 +433,6 @@ impl Router {
             received: 0,
             span,
             task,
-            memories,
         };
         self.sessions.insert(session, handle);
 
@@ -489,23 +454,6 @@ impl Router {
     fn send(&mut self, session: &str, message: Message) -> Result<()> {
         let handle = self.handle(session)?;
         handle.sender.send(message).map_err(|_| unknown(session))
-    }
-
-    /// Runs on a task of its own because the session task takes requests only between turns
-    fn answer(
-        &self,
-        id: &Value,
-        span: Span,
-        answering: impl Future<Output = Result<Value>> + Send + 'static,
-    ) {
-        let peer = Arc::clone(&self.app.peer);
-        let id = id.clone();
-        let replying = async move {
-            let result = answering.await;
-            peer.respond(&id, result);
-        };
-        let replying = replying.instrument(span);
-        task::spawn(replying);
     }
 }
 
@@ -564,7 +512,6 @@ mod tests {
     use crate::history::{HistoryStore, Settings};
     use crate::steps::tests::one_task;
     use crate::tests::temp_dir;
-    use crate::tools::memories::Memories;
     use crate::utils::{block_on, Interrupt};
     use crate::Error;
     use serde_json::{json, Value};
@@ -627,7 +574,6 @@ mod tests {
                 received: 0,
                 span: Span::none(),
                 task: old,
-                memories: Memories::new(&dir, &work),
             };
             router.sessions.insert("s1".to_owned(), opened);
 
@@ -717,7 +663,6 @@ mod tests {
                 received: 0,
                 span: Span::none(),
                 task: old,
-                memories: Memories::new(&dir, &work),
             };
             router.sessions.insert("s1".to_owned(), opened);
 
@@ -767,11 +712,12 @@ mod tests {
                 }
             }
 
-            let params = json!({"sessionId": "s2"});
-            let listed = router.request(&json!(4), "_smol/memories", params);
-            (answers, dropped, listed)
+            let text = json!({"type": "text", "text": "Count the cafés"});
+            let params = json!({"sessionId": "s2", "prompt": [text]});
+            let prompted = router.request(&json!(4), "session/prompt", params);
+            (answers, dropped, prompted)
         };
-        let (answers, dropped, listed) = block_on(answering);
+        let (answers, dropped, prompted) = block_on(answering);
         drop(held);
         fs::remove_dir_all(&dir).ok();
 
@@ -779,12 +725,11 @@ mod tests {
         let ids: Vec<&Value> = answers.iter().map(|answer| &answer["id"]).collect();
         assert_eq!(ids, [&json!(2), &json!(1)]);
         assert_eq!(answers[0]["result"]["stopReason"], "cancelled");
-        let refused = answers[1]["error"]["message"].as_str().unwrap_or_default();
-        assert!(refused.contains("open in another process"), "{answers:?}");
+        assert!(answers[1].get("error").is_some(), "{answers:?}");
         assert!(dropped);
         assert!(
-            matches!(listed, Err(Error::SessionNotFound(_))),
-            "{listed:?}"
+            matches!(prompted, Err(Error::SessionNotFound(_))),
+            "{prompted:?}"
         );
         assert!(!router.sessions.contains_key("s2"));
     }

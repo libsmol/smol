@@ -6,13 +6,11 @@ use serde_json::Value;
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::error::Error;
-use std::ffi::OsString;
 #[cfg(test)]
 use std::future;
 use std::future::Future;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(test)]
 use std::sync::mpsc;
@@ -160,19 +158,6 @@ pub(crate) fn new_id() -> String {
     let random = RandomState::new().build_hasher().finish() as u32;
 
     format!("{stamp:x}-{random:08x}")
-}
-
-/// One spelling of a directory, without `.` parts or a trailing separator,
-/// and lowercase on Windows since a typed one may differ in case from the saved one
-pub(crate) fn folded(path: &Path) -> OsString {
-    let path: PathBuf = path.components().collect();
-    match cfg!(windows) {
-        true => {
-            let text = path.to_string_lossy();
-            OsString::from(text.to_lowercase())
-        }
-        false => path.into_os_string(),
-    }
 }
 
 pub(crate) fn excerpt(text: &str) -> String {

@@ -833,7 +833,12 @@ pub(crate) mod tests {
             }
             AgentMemory { steps }.conversation("", takes, None)
         };
-        let note = prompt::dropped("menu 0.png", &png("café.png"));
+        let mut notes = Vec::new();
+        for n in 0..24 {
+            let label = format!("menu {n}.png");
+            let note = prompt::dropped(&label, &png("café.png"));
+            notes.push(note);
+        }
         let counted = |messages: &[ChatMessage]| {
             let (mut shown, mut noted) = (0, 0);
             for message in messages {
@@ -843,7 +848,7 @@ pub(crate) mod tests {
                 for part in parts {
                     match part {
                         Part::Media(..) => shown += 1,
-                        Part::Text(text) if text.ends_with("no longer shown]") => noted += 1,
+                        Part::Text(text) if notes.contains(text) => noted += 1,
                         Part::Text(_) => {}
                     }
                 }
@@ -856,7 +861,7 @@ pub(crate) mod tests {
         let dropped = viewing(16, &all);
         assert_eq!(counted(&dropped), (8, 8));
         assert!(
-            dropped.iter().any(|message| content(message) == note),
+            dropped.iter().any(|message| content(message) == notes[0]),
             "{dropped:?}"
         );
         let fewer = viewing(17, &all);

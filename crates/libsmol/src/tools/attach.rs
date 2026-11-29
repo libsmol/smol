@@ -505,7 +505,7 @@ pub(crate) mod tests {
             // SAFETY: The path is a NUL-terminated C string
             let made = unsafe { libc::mkfifo(named.as_ptr(), 0o600) };
             assert_eq!(made, 0);
-            assert_eq!(shown("pipe").1, prompt::unattached("not a regular file"));
+            assert_eq!(shown("pipe").1, prompt::unattached(prompt::IRREGULAR));
         }
 
         fs::remove_dir_all(&dir).ok();

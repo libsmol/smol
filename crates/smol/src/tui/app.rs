@@ -56,8 +56,6 @@ pub(crate) struct App {
     pub(crate) marquee: Option<(String, Instant)>,
     /// When the highlighted label, too long for the list, moves on next
     pub(crate) scroll_at: Option<Instant>,
-    /// The memory Delete marked, which the next event clears unless it is Enter
-    forgetting: Option<i64>,
     choices_closed: bool,
     pub(crate) choices_area: Rect,
     /// The list a command opened, asked of the agent once while its prefix stays typed
@@ -97,7 +95,6 @@ enum List {
     Models,
     Efforts,
     Servers,
-    Memories,
 }
 
 /// A row of a list, which takes exactly one line
@@ -126,8 +123,6 @@ enum Completion {
         typed: usize,
         text: String,
     },
-    /// A memory's id, which fills in nothing
-    Memory(i64),
 }
 
 impl Choice {
@@ -150,10 +145,6 @@ impl Choice {
 
     pub(crate) fn submits(&self) -> bool {
         matches!(&self.completion, Completion::Input(text) if !text.ends_with(' '))
-    }
-
-    pub(crate) fn forgets(&self) -> bool {
-        matches!(self.completion, Completion::Memory(_))
     }
 }
 
@@ -239,7 +230,7 @@ impl Spec {
     }
 }
 
-static COMMANDS: [Spec; 7] = [
+static COMMANDS: [Spec; 6] = [
     Spec {
         name: ":new",
         args: "",
@@ -271,12 +262,6 @@ static COMMANDS: [Spec; 7] = [
         bare: Command::List(List::Servers),
     },
     Spec {
-        name: ":memory",
-        args: "",
-        summary: "list the memories, and forget one with del then enter",
-        bare: Command::List(List::Memories),
-    },
-    Spec {
         name: ":quit",
         args: "",
         summary: "quit smol",
@@ -298,7 +283,6 @@ impl App {
             highlight: ListState::default(),
             marquee: None,
             scroll_at: None,
-            forgetting: None,
             choices_closed: false,
             choices_area: Rect::default(),
             opened: None,
@@ -349,18 +333,6 @@ impl App {
         let last = self.choices.len().checked_sub(1)?;
         let index = self.highlight.selected().unwrap_or(0);
         Some(index.min(last))
-    }
-
-    /// Whether Enter now forgets the highlighted memory
-    pub(crate) fn marked(&self) -> bool {
-        let Some(index) = self.highlighted() else {
-            return false;
-        };
-        let choice = &self.choices[index];
-        match (self.forgetting, &choice.completion) {
-            (Some(marked), Completion::Memory(id)) => marked == *id,
-            _ => false,
-        }
     }
 
     pub(crate) fn submit_text(&mut self, text: &str) {
@@ -452,7 +424,6 @@ impl App {
 
         self.dirty = true;
         let typed = matches!(event, Event::Key(_) | Event::Paste(_));
-        let forgetting = self.forgetting.take();
 
         match event {
             Event::Key(key) => {
@@ -471,7 +442,6 @@ impl App {
                 // The input box wraps, so this counts screen rows
                 let top = self.draft.area.screen_cursor().row == 0;
                 let first = self.draft.area.cursor() == DataCursor(0, 0);
-                let last = self.draft.cursor() == self.draft.text().chars().count();
 
                 match (choice, key.code) {
                     (Some(_), KeyCode::Up) => {
@@ -483,44 +453,13 @@ impl App {
                         self.highlight.select(Some(next));
                     }
                     (Some(choice), KeyCode::Tab) => self.fill(&choice.completion),
-                    (
-                        Some(Choice {
-                            completion: Completion::Memory(id),
-                            ..
-                        }),
-                        KeyCode::Enter,
-                    ) if plain && forgetting == Some(id) => {
-                        match self.session.forget(id) {
-                            Ok(()) => {
-                                let text = format!(
-                                    "forgot memory {id}; the system prompt drops it next session"
-                                );
-                                self.info(text);
-                            }
-                            Err(error) => {
-                                let text = format!("{error:#}");
-                                self.failure(text);
-                            }
-                        }
-                        // Asked again on the refresh below, without the memory
-                        self.opened = None;
-                    }
                     (Some(choice), KeyCode::Enter) if plain => {
                         self.fill(&choice.completion);
                         if choice.submits() {
                             self.submit();
                         }
                     }
-                    // Taking the mark above already dropped it, and the list stays open
-                    (Some(_), KeyCode::Esc) if forgetting.is_some() => {}
                     (Some(_), KeyCode::Esc) => self.choices_closed = true,
-                    (
-                        Some(Choice {
-                            completion: Completion::Memory(id),
-                            ..
-                        }),
-                        KeyCode::Delete,
-                    ) if plain && last => self.forgetting = Some(id),
 
                     (_, KeyCode::Char('c')) if ctrl => match self.session.run {
                         Some(_) if running => self.session.cancel(),
@@ -897,7 +836,7 @@ impl App {
             }
         }
 
-        // A list opens once its prefix is typed, which is when sessions and memories are asked for
+        // A list opens once its prefix is typed, which is when sessions are asked for
         let opened = self.opened.as_ref().map(|(list, _)| *list);
         if listing.is_none() {
             self.opened = None;
@@ -1125,23 +1064,6 @@ impl App {
                     });
                 }
             }
-
-            List::Memories => {
-                for memory in self.session.memories()? {
-                    let words: Vec<&str> = memory.text.split_whitespace().collect();
-                    let scope = match memory.project {
-                        true => "project",
-                        false => "global",
-                    };
-                    picks.push(Pick {
-                        value: memory.id.to_string(),
-                        label: words.join(" "),
-                        detail: format!("{scope} #{}", memory.id),
-                        current: false,
-                        completion: Completion::Memory(memory.id),
-                    });
-                }
-            }
         }
         Ok(picks)
     }
@@ -1190,7 +1112,6 @@ impl App {
                 self.draft.area.insert_str(text);
                 self.highlight.select(None);
             }
-            Completion::Memory(_) => {}
         }
     }
 
@@ -1408,7 +1329,6 @@ fn empty_text(list: List) -> &'static str {
         List::Models => "no models",
         List::Efforts => "no effort levels",
         List::Servers => "no MCP servers",
-        List::Memories => "no memories",
     }
 }
 

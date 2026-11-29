@@ -11,7 +11,7 @@ use anyhow::Result;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use image::ImageFormat;
-use reaper::wire::{McpState, McpStatus, Memory, Program, MCP_PREFIX};
+use reaper::wire::{McpState, McpStatus, Program, MCP_PREFIX};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
@@ -208,10 +208,6 @@ impl Session {
         offerings(&self.options, selector)
     }
 
-    pub(crate) fn memories(&self) -> Result<Vec<Memory>> {
-        self.client.memories(&self.id)
-    }
-
     pub(crate) fn model(&self) -> String {
         let named = || self.client.agent.name.clone();
         chosen(&self.options, Selector::Model).unwrap_or_else(named)
@@ -251,10 +247,6 @@ impl Session {
 
         let name = name.to_owned();
         Ok(McpStatus { name, state })
-    }
-
-    pub(crate) fn forget(&self, id: i64) -> Result<()> {
-        self.client.forget(&self.id, id)
     }
 
     /// Called before the client drops, so an exited agent ended on its own

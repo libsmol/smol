@@ -17,8 +17,6 @@ pub const PROGRAMS: &str = "_smol/programs";
 pub const UPDATE: &str = "_smol/update";
 /// Replied to like a prompt, and marks its tool calls with `true`
 pub const SHELL: &str = "_smol/shell";
-pub const MEMORIES: &str = "_smol/memories";
-pub const FORGET: &str = "_smol/forget";
 
 /// Starts the id of each MCP server's boolean config option
 pub const MCP_PREFIX: &str = "mcp.";
@@ -58,20 +56,6 @@ pub enum McpState {
     Unauthorized { error: String },
 }
 
-/// The reply to `MEMORIES`
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Memories {
-    pub memories: Vec<Memory>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Memory {
-    pub id: i64,
-    pub text: String,
-    /// Kept for the working directory rather than for every directory
-    pub project: bool,
-}
-
 /// The params of a `_smol/` message, the session's id beside what its method carries, if anything
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -79,12 +63,6 @@ pub struct Addressed<T = ()> {
     pub session_id: String,
     #[serde(flatten)]
     pub body: T,
-}
-
-/// What `FORGET` carries besides the session's id
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Forget {
-    pub id: i64,
 }
 
 /// What `SHELL` carries besides the session's id

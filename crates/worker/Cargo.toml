@@ -37,7 +37,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 # The libraries pbs builds only as DLLs on Windows, linked statically for the extension modules
-# that need them, with SQLite shared with rusqlite's
+# that need them
 [target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
 libffi-sys = "4.2"
 libsqlite3-sys = { version = "0.39", features = ["bundled"] }

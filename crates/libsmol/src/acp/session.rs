@@ -7,7 +7,6 @@ use crate::config::{self, AgentConfig, McpConfig, Models};
 use crate::history::{Lock, Record, SessionMeta, Settings};
 use crate::spawn::{run_shell, Process};
 use crate::steps::{AgentMemory, Exit, MemoryStep};
-use crate::tools::memories::{Digest, Memories};
 use crate::utils::Interrupt;
 use crate::worker::host::Worker;
 use crate::worker::venv::Venv;
@@ -72,7 +71,6 @@ pub(crate) struct Opening {
     pub(crate) agent: AgentConfig,
     pub(crate) app: Arc<App>,
     pub(crate) interrupt: Interrupt,
-    pub(crate) memories: Memories,
 }
 
 struct Session {
@@ -132,7 +130,6 @@ pub(crate) async fn open(opening: Opening, mut inbox: UnboundedReceiver<Message>
         agent,
         app,
         interrupt,
-        memories,
     } = opening;
 
     let starting = async {
@@ -173,14 +170,6 @@ pub(crate) async fn open(opening: Opening, mut inbox: UnboundedReceiver<Message>
             let notice = entry.problem.to_string();
             notices.push(notice);
         }
-        let digest = match memories.digest().await {
-            Ok(digest) => digest,
-            Err(problem) => {
-                let notice = Error::Memory(problem).to_string();
-                notices.push(notice);
-                Digest::default()
-            }
-        };
 
         let copies = app.store.copies(&cwd, &meta.id)?;
         let effort = meta.settings.effort.as_deref();
@@ -211,7 +200,7 @@ pub(crate) async fn open(opening: Opening, mut inbox: UnboundedReceiver<Message>
 
         // No restart notice again when no code has run since the last restart
         let ran = memory.ran_code();
-        let launching = Worker::new(&interrupt, workplace, memories, ran);
+        let launching = Worker::new(&interrupt, workplace, ran);
         let worker = launching.await?;
 
         let response = match loading {
@@ -245,7 +234,6 @@ pub(crate) async fn open(opening: Opening, mut inbox: UnboundedReceiver<Message>
         let brief = Brief {
             instructions,
             skills,
-            digest,
             images_shown: declared.images,
         };
         let agent = Agent {
@@ -688,16 +676,13 @@ mod tests {
     use crate::history::HistoryStore;
     use crate::prompt::{self, titler};
     use crate::tests::temp_dir;
-    use crate::tools::memories::Memories;
     use crate::utils::block_on;
-    use crate::worker::MemoryCall;
     use crate::Error;
     use serde_json::{json, Value};
     use std::fs;
     use std::io::{self, BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
@@ -907,22 +892,21 @@ mod tests {
             }
             let close = json!({"sessionId": session});
             connection.request("session/close", close).await;
-            let seen = connection.close().await;
-            (session, seen)
+            connection.close().await
         };
-        let (session, seen) = block_on(running);
+        let seen = block_on(running);
 
         let mut answers = Vec::new();
         for id in [100, 101, 102] {
             let answer = seen.iter().find(|message| message["id"] == id);
             let answer = answer.expect("answered");
-            let stop = answer["result"]["stopReason"].as_str();
-            let error = answer["error"]["message"].as_str();
-            let text = stop.or(error).unwrap_or_default();
-            answers.push(text.to_owned());
+            let stop = answer["result"]["stopReason"].clone();
+            let code = answer["error"]["code"].clone();
+            answers.push((stop, code));
         }
-        let refused = format!("session: {session}: not found");
-        assert_eq!(answers, ["cancelled", "cancelled", refused.as_str()]);
+        let cancelled = (json!("cancelled"), Value::Null);
+        let refused = (Value::Null, json!(-32002));
+        assert_eq!(answers, [cancelled.clone(), cancelled, refused]);
         fs::remove_dir_all(&dir).ok();
     }
 
@@ -985,63 +969,6 @@ mod tests {
 
         let efforts = efforts.lock().expect("efforts");
         assert_eq!(*efforts, [json!("high"), json!("low")]);
-        fs::remove_dir_all(&dir).ok();
-    }
-
-    /// The client sees and forgets only the memories the session's directory sees,
-    /// without waiting for the turn in progress
-    #[test]
-    fn memories_forgotten() {
-        let dir = temp_dir("memories");
-        let here = Memories::new(&dir, Path::new(CWD));
-        let elsewhere = Memories::new(&dir, Path::new("/home/zoë/naïve"));
-        let remember = |text: &str, project: bool| MemoryCall::Remember {
-            text: text.to_owned(),
-            project,
-        };
-        let released = Arc::new(AtomicBool::new(false));
-        let holding = Arc::clone(&released);
-        let api = model_server(move |body| {
-            while system_prompt(body) != titler() && !holding.load(Ordering::Relaxed) {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Ok("Done.".to_owned())
-        });
-        let running = async {
-            let mut connection = Connection::open(&dir, &api, "");
-            let own = here.answer(remember("Tests run with pytest", true));
-            let own = own.await.expect("remember");
-            let shared = here.answer(remember("Prefers résumé over CV", false));
-            let shared = shared.await.expect("remember");
-            let theirs = elsewhere.answer(remember("Builds with make", true));
-            theirs.await.expect("remember");
-
-            let session = connection.new_session().await;
-            let text = json!([{"type": "text", "text": "Deploy the café"}]);
-            let params = json!({"sessionId": session, "prompt": text});
-            let prompt =
-                json!({"jsonrpc": "2.0", "id": 100, "method": "session/prompt", "params": params});
-            connection.send(prompt);
-            let params = json!({"sessionId": session});
-            let listed = connection.request("_smol/memories", params).await;
-            let forget = json!({"sessionId": session, "id": own});
-            let forgotten = connection.request("_smol/forget", forget.clone()).await;
-            let again = connection.request("_smol/forget", forget).await;
-            let ended = connection.seen.iter().any(|message| message["id"] == 100);
-            released.store(true, Ordering::Relaxed);
-            connection.close().await;
-            (own, shared, listed, forgotten, again, ended)
-        };
-        let (own, shared, listed, forgotten, again, ended) = block_on(running);
-
-        assert!(!ended);
-        let memories = json!([
-            {"id": own, "text": "Tests run with pytest", "project": true},
-            {"id": shared, "text": "Prefers résumé over CV", "project": false},
-        ]);
-        assert_eq!(listed["result"]["memories"], memories, "{listed}");
-        assert_eq!(forgotten["result"], json!({}), "{forgotten}");
-        assert_eq!(again["error"]["code"], -32002, "{again}");
         fs::remove_dir_all(&dir).ok();
     }
 

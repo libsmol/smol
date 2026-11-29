@@ -154,20 +154,6 @@ pub(crate) enum WorkerCall {
         args: Map<String, Value>,
         called: String,
     },
-    #[serde(untagged)]
-    Memory(MemoryCall),
-}
-
-/// A call to `remember()`, `recall()` or `forget()`
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "method", content = "params", rename_all = "snake_case")]
-pub(crate) enum MemoryCall {
-    /// Answered with the new memory's id
-    Remember { text: String, project: bool },
-    /// Answered with `[[id, text], ...]`
-    Recall { query: String },
-    /// Answered with null
-    Forget { id: i64 },
 }
 
 #[derive(Debug, Serialize, Deserialize)]

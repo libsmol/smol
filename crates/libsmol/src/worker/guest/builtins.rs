@@ -10,7 +10,7 @@ use pyo3::exceptions::{PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict};
 use reaper::described;
-use serde_json::{json, Map};
+use serde_json::Map;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::future::Future;
@@ -33,7 +33,7 @@ pub(crate) fn builtins(
     py: Python<'_>,
     copies: PathBuf,
     cwd: PathBuf,
-) -> PyResult<[(&'static str, Bound<'_, PyCFunction>); 6]> {
+) -> PyResult<[(&'static str, Bound<'_, PyCFunction>); 5]> {
     PLACES.set((copies, cwd)).ok();
 
     Ok([
@@ -41,7 +41,6 @@ pub(crate) fn builtins(
         ("_grep", wrap_pyfunction!(search, py)?),
         ("_fetch", wrap_pyfunction!(get, py)?),
         ("_call", wrap_pyfunction!(call_tool, py)?),
-        ("_ask", wrap_pyfunction!(ask, py)?),
         ("_view", wrap_pyfunction!(view, py)?),
     ])
 }
@@ -107,20 +106,10 @@ fn call_tool<'py>(
         args: arguments,
         called,
     };
-    asked(py, call)
-}
-
-/// The calls of the memory functions, by the method the agent reads
-#[pyfunction]
-fn ask<'py>(
-    py: Python<'py>,
-    method: String,
-    params: Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let params = json_of(&params)?;
-    let call = json!({ "method": method, "params": params });
-    let call: WorkerCall = serde_json::from_value(call).map_err(value_error)?;
-    asked(py, call)
+    let calling = request(call);
+    let result = wait(py, calling)?;
+    let result = finish(py, result)?;
+    python_of(py, &result)
 }
 
 #[pyfunction]
@@ -134,13 +123,6 @@ fn view(py: Python<'_>, path: PathBuf, absolute: PathBuf) -> PyResult<()> {
     let note = WorkerNote::Viewed { label, media };
     send(&Message::Note(note));
     Ok(())
-}
-
-fn asked(py: Python<'_>, call: WorkerCall) -> PyResult<Bound<'_, PyAny>> {
-    let calling = request(call);
-    let result = wait(py, calling)?;
-    let result = finish(py, result)?;
-    python_of(py, &result)
 }
 
 /// Runs the work on another thread while this one checks for interrupts and sets `stop` on one

@@ -1,5 +1,4 @@
-use crate::prompt::{NO_MEMORY, PRINT_CUT, SURROGATE};
-use crate::tools::memories::{MAX_MEMORY_CHARS, MAX_RECALLED};
+use crate::prompt::{PRINT_CUT, SURROGATE};
 use crate::tools::ToolError;
 use crate::utils::{block_on, Waiting};
 use crate::worker::guest::builtins::{builtins, value_error};
@@ -112,11 +111,8 @@ fn serve(py: Python<'_>, venv: &Path) -> PyResult<()> {
         globals.set_item(name, function)?;
     }
     globals.set_item("_OUTPUT", output)?;
-    globals.set_item("_MAX_RECALLED", MAX_RECALLED)?;
-    globals.set_item("_MAX_MEMORY_CHARS", MAX_MEMORY_CHARS)?;
     globals.set_item("_MAX_PRINT_CHARS", MAX_PRINT_CHARS)?;
     globals.set_item("_PRINT_CUT", PRINT_CUT)?;
-    globals.set_item("_NO_MEMORY", NO_MEMORY)?;
 
     let builtin = py.import("builtins")?;
     let compile = builtin.getattr("compile")?;

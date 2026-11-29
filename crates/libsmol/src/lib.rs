@@ -56,10 +56,6 @@ pub enum Error {
     Python(String),
     #[error("history: {0}")]
     History(String),
-    #[error("memory: {0}")]
-    Memory(String),
-    #[error("memory: {0}: not found")]
-    MemoryNotFound(i64),
     /// Has no label because the server's status names it
     #[error("{0}")]
     Mcp(String),

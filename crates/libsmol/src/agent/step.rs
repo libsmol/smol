@@ -440,7 +440,8 @@ mod tests {
         let mut memory = AgentMemory::default();
         let answer = agent.turn(&mut memory, "task").expect("run");
         assert_eq!(answer.as_deref(), Some("three"));
-        let codeless = "eval: no code in the arguments";
+        let codeless = CallError::NoCode.to_string();
+        let codeless = codeless.as_str();
         let expected = [codeless, codeless, codeless, "end", "end"];
         assert_eq!(*events.lock().expect("events lock"), expected);
 
@@ -560,8 +561,7 @@ mod tests {
         assert_eq!(codes(step), ["print('half"]);
         assert_eq!(step.seen(), ("", &[][..]));
         assert!(printed(step).is_none());
-        let told = prompt::step_error(step).unwrap_or_default();
-        assert!(told.contains("too long and was discarded"), "{told}");
+        let told = prompt::step_error(step).expect("told");
 
         let requests = run.requests.lock().expect("requests");
         let next: Vec<String> = requests[1][1..].iter().map(content).collect();

@@ -273,7 +273,7 @@ fn main() {
             systems.insert((name, framework));
         }
 
-        // Renamed, since a crate may link its own copy of the same library, such as rusqlite's SQLite
+        // Renamed, since a crate may link its own copy of the same library
         for (name, path) in statics {
             let renamed = out.join(format!("libpy{name}.a"));
             fs::remove_file(&renamed).ok();

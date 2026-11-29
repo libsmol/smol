@@ -461,7 +461,6 @@ pub(crate) fn sweep() {
 pub(crate) mod tests {
     use crate::config::Access;
     use crate::tests::{temp_dir, write_file};
-    use crate::tools::memories::Memories;
     #[cfg(target_os = "linux")]
     use crate::utils::new_id;
     use crate::utils::{block_on, Interrupt};
@@ -484,10 +483,7 @@ pub(crate) mod tests {
 
     fn evaluated(workplace: Workplace, code: &str) -> String {
         let interrupt = Interrupt::default();
-        // `opened` keeps the copies in the config folder
-        let config = workplace.copies.parent().expect("config");
-        let memories = Memories::new(config, &workplace.cwd);
-        let starting = Worker::new(&interrupt, workplace, memories, false);
+        let starting = Worker::new(&interrupt, workplace, false);
         let mut worker = block_on(starting).expect("worker");
 
         let mut ignore = |_: &str| {};
