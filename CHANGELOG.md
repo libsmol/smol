@@ -23,7 +23,16 @@ but their files stay in `~/.smol/projects` untouched.
   process ends.", followed by "Run slow tasks in the background and reply
   immediately; don't wait or poll in code, as `[Program done]` will notify you
   when they finish." Running code adds "Chain steps in one call; split only
-  when the next step depends on output you haven't seen."
+  when the next step depends on output you haven't seen." Side by side with
+  the wording before it on 106 tasks per model, deepseek passed 105 against
+  106 and grok 104 against 105. Asked to run a one-minute benchmark and report
+  its score, deepseek started it in the background in 19 of 20 runs against 1
+  and grok in 12 against 0; grok then answered first in all 12, and deepseek
+  in 11 while 7 waited for it in the next call. Asked to do something else
+  while it ran, the models answered first in 33 of 40 runs, where before they
+  waited for it in 38. On those two tasks grok sent three to four times the
+  input tokens, mostly for the turn that `[Program done]` opens. Tracing code
+  took 10% fewer calls with both models.
 - The Functions section opens with "Prefer these to your own code for the same
   job; they need no import, and `help()` prints their full docs." Side by side
   on 62 tasks per model, the models listed folders with their own code 10
