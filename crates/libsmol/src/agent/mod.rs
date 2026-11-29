@@ -5,8 +5,8 @@ use crate::model::{
 };
 use crate::prompt;
 use crate::steps::{
-    bytes, estimate, AgentMemory, AgentStep, Call, Content, MemoryStep, StepError, SummaryStep,
-    TaskStep, Usage,
+    bytes, estimate, AgentMemory, AgentStep, Call, Content, DoneStep, MemoryStep, StepError,
+    SummaryStep, TaskStep, Usage,
 };
 use crate::tools::attach::{attach, Mention};
 use crate::utils::Interrupt;
@@ -61,6 +61,8 @@ pub(crate) enum Event<'a> {
     StepFailed(&'a AgentStep),
     Compact,
     CompactEnd(Result<&'a SummaryStep, &'a Failure>),
+    /// Programs the code left running that ended within the turn
+    Ended(&'a DoneStep),
     /// The programs the code left running that still run
     Programs(&'a [Program]),
 }
@@ -244,6 +246,7 @@ impl Turn<'_> {
                 self.memory.steps.push(MemoryStep::Update(update));
             }
             if let Some(done) = done {
+                self.sink.event(Event::Ended(&done));
                 self.memory.steps.push(MemoryStep::Done(done));
             }
             if received {

@@ -113,9 +113,7 @@ impl Translator {
                     self.shell_end(id, shell);
                 }
                 MemoryStep::Restarted => self.notice(RESTARTED, None),
-                MemoryStep::Done(done) if done.idle => self.ended(done),
-                // As live, programs that end within a turn show nothing
-                MemoryStep::Done(_) => {}
+                MemoryStep::Done(done) => self.ended(done),
             }
         }
     }
@@ -172,6 +170,7 @@ impl Translator {
             }
             Event::Compact => self.compact(),
             Event::CompactEnd(result) => self.compact_end(result),
+            Event::Ended(done) => self.ended(done),
             Event::Programs(running) => self.programs(running),
         }
     }
@@ -240,7 +239,8 @@ impl Translator {
         self.peer.update(SessionUpdate::ToolCallUpdate(update));
     }
 
-    /// Shows a client that declared `BACKGROUND` the programs that ended while no turn ran
+    /// Shows a client that declared `BACKGROUND` the programs that ended, as an update of the
+    /// running turn unless no turn ran
     pub(crate) fn ended(&mut self, done: &DoneStep) {
         if !self.peer.declared().background {
             return;
@@ -252,7 +252,10 @@ impl Translator {
         let lines: Vec<String> = done.programs.iter().map(prompt::program).collect();
         let text = lines.join("\n");
         let flag = (BACKGROUND.to_owned(), json!(true));
-        let meta = Meta::from_iter([flag]);
+        let mut meta = Meta::from_iter([flag]);
+        if !done.idle {
+            meta.insert(UPDATE.to_owned(), json!(true));
+        }
         let chunk = chunk(&text).message_id(id).meta(meta);
         self.peer.update(SessionUpdate::UserMessageChunk(chunk));
     }

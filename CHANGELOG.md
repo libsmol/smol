@@ -39,6 +39,11 @@ but their files stay in `~/.smol/projects` untouched.
   `grep()` does, where it gave `'a.py'`.
 - The docs of `grep()` say its line numbers are 1-based, that the list shows
   grouped by file, and that the pattern is always a Rust regex.
+- Programs the code left running that end while a turn runs show in that turn
+  as "programs ended" with their pid and command, live and when the session is
+  resumed, where only the sidebar showed them going. ACP: the user chunk that
+  lists them carries `_smol/update` along with `_smol/background` and opens no
+  turn.
 
 ## 0.14.1 - 2026-11-25
 

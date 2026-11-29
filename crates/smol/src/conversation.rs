@@ -15,7 +15,7 @@ pub(crate) enum Entry {
     Warning(String),
     Failure(String),
     Task(String),
-    /// Programs the code left running that ended, which open a turn of their own
+    /// Programs the code left running that ended, which open a turn of their own unless one runs
     Ended(String),
     Step(Step),
     Shell(Shell),
@@ -262,7 +262,7 @@ impl Conversation {
                 // and only a task sent here has no id
                 let sent =
                     matches!(self.held.first(), Some(Entry::Task(_))) && self.task_id.is_none();
-                let raced = background && sent && self.unstarted();
+                let raced = background && !amends && sent && self.unstarted();
                 match (&self.live, self.held.last_mut()) {
                     _ if raced => {
                         let task = mem::take(&mut self.held);
@@ -275,7 +275,8 @@ impl Conversation {
                     }
                     _ => {
                         match (background, amends) {
-                            (true, _) => self.open_turn(Entry::Ended(text)),
+                            (true, true) => self.push(Entry::Ended(text)),
+                            (true, false) => self.open_turn(Entry::Ended(text)),
                             (false, true) => self.amend(&text),
                             (false, false) => self.task(&text),
                         }
@@ -746,17 +747,18 @@ fn fenced(text: &str) -> Option<(&str, &str)> {
 mod tests {
     use crate::conversation::{Conversation, Entry, Outcome};
     use agent_client_protocol_schema::v1::SessionUpdate;
-    use reaper::wire::BACKGROUND;
+    use reaper::wire::{BACKGROUND, UPDATE};
     use serde_json::json;
 
-    fn chunk(text: &str, id: &str, background: bool) -> SessionUpdate {
+    fn chunk(text: &str, id: &str, marks: &[&str]) -> SessionUpdate {
         let mut update = json!({
             "sessionUpdate": "user_message_chunk",
             "content": { "type": "text", "text": text },
             "messageId": id,
+            "_meta": {},
         });
-        if background {
-            update["_meta"] = json!({ BACKGROUND: true });
+        for mark in marks {
+            update["_meta"][mark] = json!(true);
         }
         serde_json::from_value(update).expect("update")
     }
@@ -777,7 +779,7 @@ mod tests {
     /// Programs that end as the user sends a task come before it live, as a resume replays them
     #[test]
     fn ended_before_task() {
-        let ended = chunk("Programs ended: café.py", "task_1", true);
+        let ended = chunk("Programs ended: café.py", "task_1", &[BACKGROUND]);
         let mut live = Conversation::default();
         live.task("Count the cafés");
         live.update(&ended);
@@ -785,7 +787,7 @@ mod tests {
 
         let mut replayed = Conversation::default();
         replayed.update(&ended);
-        replayed.update(&chunk("Count the cafés", "task_2", false));
+        replayed.update(&chunk("Count the cafés", "task_2", &[]));
         replayed.finish_turn(Outcome::Answered);
 
         assert_eq!(shown(&live), shown(&replayed));
@@ -793,9 +795,21 @@ mod tests {
 
         // A task whose turn failed before its first step stays before programs that ended later
         let mut failed = Conversation::default();
-        failed.update(&chunk("Count the cafés", "task_1", false));
-        failed.update(&chunk("Programs ended: café.py", "task_2", true));
+        failed.update(&chunk("Count the cafés", "task_1", &[]));
+        failed.update(&chunk("Programs ended: café.py", "task_2", &[BACKGROUND]));
         let order = ["task Count the cafés", "ended Programs ended: café.py"];
         assert_eq!(shown(&failed), order);
+
+        // Programs that end within a turn stay in it
+        let mut within = Conversation::default();
+        within.update(&chunk("Count the cafés", "task_1", &[]));
+        within.update(&chunk(
+            "Programs ended: café.py",
+            "task_2",
+            &[BACKGROUND, UPDATE],
+        ));
+        within.finish_turn(Outcome::Answered);
+        assert_eq!(shown(&within), order);
+        assert_eq!(within.stats.turns, 1);
     }
 }
