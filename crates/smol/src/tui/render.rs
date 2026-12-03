@@ -7,6 +7,7 @@ use pulldown_cmark::Alignment;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::env;
+use std::mem;
 use std::ops::Range;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use std::time::Instant;
@@ -132,7 +133,9 @@ pub(crate) struct Render {
     expanded: bool,
     /// Where relative image paths start, and what the commands of programs write as `.`
     pub(crate) cwd: PathBuf,
-    pub(crate) rows: Vec<Row>,
+    rows: Vec<Row>,
+    /// Asked for a picture since the last take, whose loading changes these rows
+    pictured: bool,
 }
 
 impl Render {
@@ -142,7 +145,15 @@ impl Render {
             expanded,
             cwd: PathBuf::new(),
             rows: Vec::new(),
+            pictured: false,
         }
+    }
+
+    /// The rows drawn since the last take, and whether they asked for a picture
+    pub(crate) fn take(&mut self) -> (Vec<Row>, bool) {
+        let rows = mem::take(&mut self.rows);
+        let pictured = mem::replace(&mut self.pictured, false);
+        (rows, pictured)
     }
 
     pub(crate) fn entry(&mut self, entry: &Entry) {
@@ -530,6 +541,7 @@ impl Render {
         alt: &str,
     ) {
         let width: usize = first.iter().map(Span::width).sum();
+        self.pictured |= source.is_some();
         let state = source.as_ref().map(picture::state);
         match (source, state) {
             (Some(source), Some(picture::Load::Ready(ready))) => {

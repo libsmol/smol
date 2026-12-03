@@ -6,7 +6,7 @@ use crate::tui::draft::Draft;
 use crate::tui::picture::{self, Source};
 use crate::tui::render::Target;
 use crate::tui::select::{Point, Selection};
-use crate::tui::transcript::{Transcript, Viewport};
+use crate::tui::transcript::{Anchor, Transcript, Viewport};
 use crate::tui::{clipped, markdown};
 use anyhow::Result;
 use chrono::{DateTime, Local};
@@ -30,6 +30,8 @@ const DOUBLE_CLICK_WAIT: Duration = Duration::from_millis(500);
 const ANIMATE_EVERY: Duration = Duration::from_millis(100);
 /// How often the sidebar's timers of the programs the code left running advance
 const TICK_EVERY: Duration = Duration::from_secs(1);
+/// How long a frame spends laying out entries off screen
+const LAYOUT_WAIT: Duration = Duration::from_millis(8);
 
 const SHELL_USAGE: &str = "!<command>";
 
@@ -312,11 +314,7 @@ impl App {
             self.flash = None;
             self.dirty = true;
         }
-        let loaded = picture::loaded();
-        if loaded != self.transcript.loaded {
-            self.transcript.loaded = loaded;
-            self.dirty = true;
-        }
+        self.dirty |= self.transcript.outdated();
 
         let animated = self.animating && self.drawn.elapsed() >= ANIMATE_EVERY;
         let scrolled = self.scroll_at.is_some_and(|at| at <= Instant::now());
@@ -327,6 +325,39 @@ impl App {
             self.drawn = Instant::now();
         }
         dirty
+    }
+
+    /// Lays the transcript out for `height` rows `width` wide, keeping a view scrolled back, the
+    /// selection and the mouse on what they showed, and returns the view's top row then
+    pub(crate) fn lay_out(&mut self, width: u16, height: usize) -> Option<usize> {
+        let rows = self.transcript.rows();
+        let scrolled = self.viewport.back > 0;
+        let top = scrolled.then(|| rows.anchor(self.viewport.top()));
+        let kept = |point: Point| (rows.anchor(point.row), point.col);
+        let ends = |chosen: Selection| (kept(chosen.anchor), kept(chosen.cursor));
+        let selection = self.selection.map(ends);
+        let pressed = self.pressed.map(kept);
+        let clicked = self.last_click.map(|(point, at)| (kept(point), at));
+
+        let talk = &self.session.conversation;
+        let expanded = self.expanded;
+        let deadline = Instant::now() + LAYOUT_WAIT;
+        let transcript = &mut self.transcript;
+        transcript.lay_out(talk, width, expanded, top, height, deadline);
+
+        let rows = self.transcript.rows();
+        let found = |(anchor, col): (Anchor, usize)| Point {
+            row: rows.row_at(anchor),
+            col,
+        };
+        let moved = |(anchor, cursor)| Selection {
+            anchor: found(anchor),
+            cursor: found(cursor),
+        };
+        self.selection = selection.map(moved);
+        self.pressed = pressed.map(found);
+        self.last_click = clicked.map(|(point, at)| (found(point), at));
+        top.map(|anchor| rows.row_at(anchor))
     }
 
     pub(crate) fn highlighted(&self) -> Option<usize> {
@@ -599,8 +630,7 @@ impl App {
                         self.selection = None;
 
                         if let Some(point) = point.filter(|_| double) {
-                            let talk = &self.session.conversation;
-                            let rows = self.transcript.rows(talk, area.width, self.expanded);
+                            let rows = self.transcript.rows();
                             self.selection = Selection::word(rows, point);
                         }
                     }
@@ -621,10 +651,9 @@ impl App {
 
                     MouseEventKind::Up(MouseButton::Left) => {
                         let pressed = self.pressed.take();
-                        let talk = &self.session.conversation;
                         let Some(selection) = self.selection else {
                             // No drag means it was a click
-                            let rows = self.transcript.rows(talk, area.width, self.expanded);
+                            let rows = self.transcript.rows();
                             let Some(point) = pressed else {
                                 return;
                             };
@@ -646,7 +675,7 @@ impl App {
                             return;
                         };
 
-                        let rows = self.transcript.rows(talk, area.width, self.expanded);
+                        let rows = self.transcript.rows();
                         let text = selection.text(rows);
                         if !text.trim().is_empty() {
                             self.desktop.copy(&text);
@@ -663,8 +692,7 @@ impl App {
                     .selection
                     .filter(|selection| Some(*selection) != selected);
                 if let Some(selection) = grown {
-                    let talk = &self.session.conversation;
-                    let rows = self.transcript.rows(talk, area.width, self.expanded);
+                    let rows = self.transcript.rows();
                     let text = selection.text(rows);
                     self.desktop.selecting(&text);
                 }
@@ -1382,8 +1410,9 @@ mod tests {
     }
 
     fn shown(app: &mut App) -> Vec<String> {
-        let rows = app.transcript.rows(&app.session.conversation, 60, false);
-        rows.iter().map(|row| row.line.to_string()).collect()
+        app.lay_out(60, usize::MAX);
+        let rows = app.transcript.rows();
+        rows.from(0).map(|row| row.line.to_string()).collect()
     }
 
     fn key(app: &mut App, code: KeyCode) {

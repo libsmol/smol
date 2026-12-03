@@ -208,6 +208,8 @@ pub(crate) fn drive(app: &mut App, host: &mut impl Host, ending: &Ending) -> Res
 
         let now = Instant::now();
         let wait = match app.scroll_at {
+            // Out of date entries are laid out a slice at a time between events
+            _ if app.transcript.outdated() => Duration::ZERO,
             Some(at) => at.saturating_duration_since(now).min(POLL_EVERY),
             None => POLL_EVERY,
         };

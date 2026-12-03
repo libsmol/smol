@@ -265,12 +265,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         progress.push(Line::from(line));
     }
 
-    let old_top = app.viewport.top();
-    // Expanding, collapsing or resizing relays out everything,
-    // and a scrolled-back view must stay on the same content
-    let anchor = app.transcript.anchor(old_top, inner.width, app.expanded);
-    let anchor = anchor.filter(|_| app.viewport.back > 0);
-    let rows = app.transcript.rows(talk, inner.width, app.expanded);
+    let height = usize::from(inner.height);
+    let anchored = app.lay_out(inner.width, height);
+    let rows = app.transcript.rows();
 
     app.pictures.clear();
     // The welcome logo moves, and so do the spinners of pictures loading
@@ -341,18 +338,13 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             queued.push(Line::styled(text, DIM));
         }
 
-        let height = usize::from(inner.height);
         let total = rows.len() + progress.len() + queued.len();
-        let anchored = anchor.map(|anchor| rows.row_at(anchor));
         let top = app.viewport.settle(total, height, anchored);
 
-        let lines = rows
-            .iter()
-            .map(|row| &row.line)
-            .chain(&progress)
-            .chain(&queued);
-        let visible = lines.skip(top).take(height);
-        let visible: Vec<Line> = visible.cloned().collect();
+        let after = top.saturating_sub(rows.len());
+        let extra = progress.iter().chain(&queued).skip(after);
+        let lines = rows.from(top).map(|row| &row.line).chain(extra);
+        let visible: Vec<Line> = lines.take(height).cloned().collect();
 
         if app.viewport.back > 0 {
             let more = format!(" ↓ {} more lines · esc to follow ", app.viewport.back);
@@ -363,37 +355,30 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         frame.render_widget(paragraph, conversation);
 
         let inside = conversation.inner(Margin::new(1, 0));
-        let fills = rows.iter().map(|row| row.fill).skip(top).take(height);
-        for (y, fill) in (inner.y..).zip(fills) {
-            if let Some(fill) = fill {
+        let shown = rows.from(top).take(height);
+        for (y, row) in (inner.y..).zip(shown) {
+            if let Some(fill) = row.fill {
                 let band = Rect::new(inside.x, y, inside.width, 1);
                 let style = Style::new().bg(fill);
                 frame.buffer_mut().set_style(band, style);
             }
-        }
-        let spins = rows.iter().map(|row| row.spin).skip(top).take(height);
-        for (y, spin) in (inner.y..).zip(spins) {
-            let Some((column, since)) = spin else {
-                continue;
-            };
-            let x = inner.x.saturating_add(column as u16);
-            if x < inner.right() {
-                let frame_char = spinner(since).to_string();
-                frame.buffer_mut()[(x, y)].set_symbol(&frame_char);
+
+            if let Some((column, since)) = row.spin {
+                let x = inner.x.saturating_add(column as u16);
+                if x < inner.right() {
+                    let frame_char = spinner(since).to_string();
+                    frame.buffer_mut()[(x, y)].set_symbol(&frame_char);
+                }
             }
-        }
-        // A picture's rows are adjacent, so each shows once
-        let targets = rows
-            .iter()
-            .skip(top)
-            .take(height)
-            .flat_map(|row| &row.targets);
-        for (_, target) in targets {
-            let Target::Picture(source) = target else {
-                continue;
-            };
-            if app.pictures.last() != Some(source) {
-                app.pictures.push(source.clone());
+
+            // A picture's rows are adjacent, so each shows once
+            for (_, target) in &row.targets {
+                let Target::Picture(source) = target else {
+                    continue;
+                };
+                if app.pictures.last() != Some(source) {
+                    app.pictures.push(source.clone());
+                }
             }
         }
 

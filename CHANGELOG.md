@@ -7,6 +7,17 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- Ctrl+O, resizing the window and resuming a session lay out the entries on
+  screen before showing them and the rest a few milliseconds at a time between
+  frames, where smol laid out the whole conversation at once. In a session of
+  3000 steps, Ctrl+O took 11 to 30 ms against 430 to 640, a resize about 50 ms
+  against 450, and resuming about 280 ms against 670 to 960. A picture that
+  finishes loading lays out again only the entries that show pictures, and a
+  view scrolled back and a selection stay on what they showed, where each
+  loaded picture laid out the whole conversation and could shift them.
+
 ## 0.15.1 - 2026-11-29
 
 - The sandbox moves out of the Environment list of the system prompt into a
