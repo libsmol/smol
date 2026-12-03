@@ -470,9 +470,16 @@ impl App {
                 let running = self.session.running();
                 let idle = self.session.run.is_none() && self.draft.whole().is_empty();
                 let page = usize::from(self.messages_area.height);
-                // The input box wraps, so this counts screen rows
-                let top = self.draft.area.screen_cursor().row == 0;
+                let spilled = self.draft.spilled();
+                // The input box wraps, so this counts screen rows, and a spilled cursor shows below
+                let top = self.draft.area.screen_cursor().row == 0 && !spilled;
                 let first = self.draft.area.cursor() == DataCursor(0, 0);
+                // The textarea moves the cursor up a row on Up and Ctrl+P, with or without Shift
+                let upward = match key.code {
+                    KeyCode::Up => !ctrl && !alt,
+                    KeyCode::Char('p') => ctrl && !alt,
+                    _ => false,
+                };
 
                 match (choice, key.code) {
                     (Some(_), KeyCode::Up) => {
@@ -520,6 +527,11 @@ impl App {
                     }
                     (_, KeyCode::PageUp) => self.viewport.scroll_up(page),
                     (_, KeyCode::PageDown) => self.viewport.scroll_down(page),
+                    // A spilled cursor shows a row below the one the textarea has it on
+                    _ if spilled && upward => {
+                        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+                        self.draft.climb(shift);
+                    }
                     // Must come before the history arm
                     (_, KeyCode::Up) if top && !self.queued.is_empty() => {
                         if let Some(text) = self.queued.pop_back() {

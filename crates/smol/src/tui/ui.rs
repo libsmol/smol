@@ -11,12 +11,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, Padding, Paragraph, Wrap};
 use ratatui::Frame;
-use ratatui_textarea::TextArea;
 use reaper::tilde;
 use reaper::wire::{McpState, McpStatus};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 const SIDEBAR_WIDTH: u16 = 32;
 const MIN_WIDE_COLUMNS: u16 = 100;
@@ -37,7 +36,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let ground = Block::new().style(base);
     frame.render_widget(ground, area);
 
-    let input_height = input_rows(&app.draft.area, area.width) + 2;
+    let span = Rect::new(0, 0, area.width, 3);
+    app.draft.width = panel().inner(span).width;
+    let rows = app.draft.rows().clamp(1, MAX_INPUT_ROWS) as u16;
+    let input_height = rows + 2;
     let heights = [
         Constraint::Fill(1),
         Constraint::Length(input_height),
@@ -406,22 +408,30 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         false => ACCENT,
     };
     let input_block = panel().border_style(border);
-    draft.area.set_block(input_block);
-    frame.render_widget(&draft.area, input);
+    let inner = input_block.inner(input);
+    frame.render_widget(input_block, input);
+    // An input method draws its composition at the cursor, which a full row leaves no room after
+    let spilled = draft.spilled() && inner.height > 1;
+    let height = inner.height - u16::from(spilled);
+    let text = Rect { height, ..inner };
+    frame.render_widget(&draft.area, text);
 
-    let inner = panel().inner(input);
     let cursor = draft.area.screen_cursor();
     let row = cursor.row as u16;
     draft.top = match draft.area.is_empty() {
         true => 0,
-        false => scroll_top(draft.top, row, inner.height),
+        false => scroll_top(draft.top, row, height),
     };
 
     let last_row = inner.height.saturating_sub(1);
-    let last_col = inner.width.saturating_sub(1);
-    let row = row.saturating_sub(draft.top);
-    let row = row.min(last_row);
-    let col = (cursor.col as u16).min(last_col);
+    let row = row + u16::from(spilled);
+    let row = row.saturating_sub(draft.top).min(last_row);
+    let col = match spilled {
+        true => 0,
+        false => cursor.col as u16,
+    };
+    // After the last glyph of any other full row the cursor goes on the right padding
+    let col = col.min(inner.width);
     let position = Position::new(inner.x + col, inner.y + row);
     frame.set_cursor_position(position);
     app.input_area = input;
@@ -693,43 +703,6 @@ fn gauge(ratio: Option<f64>, width: usize) -> Line<'static> {
     let full = Span::styled(full, fill);
     let empty = Span::styled(empty, BORDER);
     Line::from(vec![full, empty])
-}
-
-/// Must agree with the textarea's `WrapMode::Glyph`, which breaks between graphemes
-/// and counts each as wide as its chars together
-fn input_rows(input: &TextArea, width: u16) -> u16 {
-    let area = Rect::new(0, 0, width, 3);
-    let width = panel().inner(area).width.max(1);
-    let width = usize::from(width);
-    let tab = input.tab_length();
-    let tab = usize::from(tab);
-    let cells = |grapheme: &str, col: usize| {
-        let mut end = col;
-        for c in grapheme.chars() {
-            end += match c {
-                '\t' => tab - end % tab,
-                c => c.width().unwrap_or(0),
-            };
-        }
-        end - col
-    };
-
-    let mut rows = 0;
-    for line in input.lines() {
-        rows += 1;
-        let mut col = 0;
-        for grapheme in line.graphemes(true) {
-            let mut w = cells(grapheme, col);
-            if col > 0 && col + w > width {
-                rows += 1;
-                col = 0;
-                w = cells(grapheme, col);
-            }
-            col += w;
-        }
-    }
-
-    rows.clamp(1, MAX_INPUT_ROWS) as u16
 }
 
 /// Copies the rule the textarea follows to move its scroll position when rendering

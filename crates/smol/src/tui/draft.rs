@@ -2,6 +2,8 @@ use crate::chat::image_placeholder;
 use crate::tui::{DIM, SELECTED};
 use ratatui::style::Style;
 use ratatui_textarea::{CursorMove, DataCursor, TextArea, WrapMode};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthChar;
 
 const MAX_UNFOLDED_LINES: usize = 5;
 pub(crate) const MAX_UNFOLDED_CHARS: usize = 1000;
@@ -13,6 +15,8 @@ pub(crate) struct Draft {
     pub(crate) shell: bool,
     /// The first screen row the box shows, which goes back to 0 whenever `area` is replaced
     pub(crate) top: u16,
+    /// The columns the box wraps at as the last frame laid it out, or 0 before one did
+    pub(crate) width: u16,
     /// The k-th item is the original text of placeholder #k
     pastes: Vec<String>,
 }
@@ -23,6 +27,7 @@ impl Default for Draft {
             area: input_box(""),
             shell: false,
             top: 0,
+            width: 0,
             pastes: Vec::new(),
         }
     }
@@ -51,6 +56,58 @@ impl Draft {
             text = text.replace(&shown, paste);
         }
         text
+    }
+
+    /// Screen rows the text takes, with the row a spilled cursor shows on
+    pub(crate) fn rows(&self) -> usize {
+        let lines = self.area.lines().iter();
+        let rows: usize = lines.map(|line| self.wrapped(line).rows).sum();
+        rows + usize::from(self.spilled())
+    }
+
+    /// The cursor sits right after the last glyph of a full last row, and shows at the start of a
+    /// blank row below it
+    pub(crate) fn spilled(&self) -> bool {
+        self.spill().is_some()
+    }
+
+    /// Moves a spilled cursor up to the start of the full row it follows, keeping or dropping the
+    /// selection as the textarea does when the cursor moves up a row with or without `shift`
+    pub(crate) fn climb(&mut self, shift: bool) {
+        let Some((row, col)) = self.spill() else {
+            return;
+        };
+        if !shift {
+            self.area.cancel_selection();
+        } else if !self.area.is_selecting() {
+            self.area.start_selection();
+        }
+
+        let row = u16::try_from(row).unwrap_or(u16::MAX);
+        let col = u16::try_from(col).unwrap_or(u16::MAX);
+        self.area.move_cursor(CursorMove::Jump(row, col));
+    }
+
+    /// Where the full row the cursor spilled from starts, as a line and a column in chars
+    fn spill(&self) -> Option<(usize, usize)> {
+        let DataCursor(row, col) = self.area.cursor();
+        let lines = self.area.lines();
+        let line = &lines[row];
+        // Below any other line the next row holds text
+        if row + 1 < lines.len() || col < line.chars().count() {
+            return None;
+        }
+
+        let wrap = self.wrapped(line);
+        let width = usize::from(self.width);
+        let full = width > 0 && wrap.used >= width;
+        full.then_some((row, wrap.last))
+    }
+
+    fn wrapped(&self, line: &str) -> Wrap {
+        let width = usize::from(self.width.max(1));
+        let tab = usize::from(self.area.tab_length());
+        wrap(line, width, tab)
     }
 
     /// Where the cursor is in `text`, where a newline counts as one character
@@ -199,6 +256,51 @@ pub(crate) fn input_box(text: &str) -> TextArea<'static> {
     input
 }
 
+/// How a line wraps in the box
+struct Wrap {
+    rows: usize,
+    /// Where its last row starts, in chars
+    last: usize,
+    /// The columns its last row takes
+    used: usize,
+}
+
+/// Must agree with the textarea's `WrapMode::Glyph`, which breaks between graphemes
+/// and counts each as wide as its chars together
+fn wrap(line: &str, width: usize, tab: usize) -> Wrap {
+    let cells = |grapheme: &str, col: usize| {
+        let mut end = col;
+        for c in grapheme.chars() {
+            end += match c {
+                '\t' => tab - end % tab,
+                c => c.width().unwrap_or(0),
+            };
+        }
+        end - col
+    };
+
+    let mut wrap = Wrap {
+        rows: 1,
+        last: 0,
+        used: 0,
+    };
+    let mut chars = 0;
+    for grapheme in line.graphemes(true) {
+        let mut w = cells(grapheme, wrap.used);
+        // A row breaks only after it took a grapheme, even one of no width
+        if chars > wrap.last && wrap.used + w > width {
+            wrap.rows += 1;
+            wrap.last = chars;
+            wrap.used = 0;
+            w = cells(grapheme, 0);
+        }
+        wrap.used += w;
+        chars += grapheme.chars().count();
+    }
+
+    wrap
+}
+
 fn placeholder(number: usize, text: &str) -> String {
     let lines = text.lines().count();
     if lines > 1 {
@@ -213,4 +315,53 @@ fn placeholder(number: usize, text: &str) -> String {
 fn shell_command(text: &str) -> Option<&str> {
     let command = text.trim_start().strip_prefix('!')?;
     Some(command.trim_start())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::tui::draft::{input_box, wrap};
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::widgets::Widget;
+    use ratatui_textarea::CursorMove;
+
+    /// The textarea shows a cursor at the end of a line on its last row, after the columns it takes
+    #[test]
+    fn wrap_matches_textarea() {
+        let lines = [
+            "naïve café résumé",
+            "🐍🐍🐍🐍🐍",
+            "a🐍🐍🐍 café",
+            "\tcafé\tnaïve",
+            "e\u{301}e\u{301}x\u{200b}",
+            "\u{200b}🐍 naïve",
+            "",
+        ];
+        for line in lines {
+            for width in 1..=12 {
+                let mut input = input_box(line);
+                let area = Rect::new(0, 0, width, 30);
+                let mut buffer = Buffer::empty(area);
+                (&input).render(area, &mut buffer);
+                let tab = usize::from(input.tab_length());
+                let wrap = wrap(line, usize::from(width), tab);
+
+                let end = input.screen_cursor();
+                assert_eq!(
+                    (end.row + 1, end.col),
+                    (wrap.rows, wrap.used),
+                    "{line:?} {width}"
+                );
+
+                let last = u16::try_from(wrap.last).expect("column");
+                input.move_cursor(CursorMove::Jump(0, last));
+                let start = input.screen_cursor();
+                assert_eq!(
+                    (start.row, start.col),
+                    (wrap.rows - 1, 0),
+                    "{line:?} {width}"
+                );
+            }
+        }
+    }
 }

@@ -17,6 +17,12 @@ but their files stay in `~/.smol/projects` untouched.
   finishes loading lays out again only the entries that show pictures, and a
   view scrolled back and a selection stay on what they showed, where each
   loaded picture laid out the whole conversation and could shift them.
+- In the input box, a cursor right after the last character of a full last row
+  shows at the start of a blank row below it, where an input method has room
+  for the text it composes, and Up, Shift+Up and Ctrl+P take it to the start of
+  the full row. It sat on the box's right edge, where the composition ran over
+  the border and Ghostty shifted it onto the text. After any other full row the
+  cursor sits on the right padding instead of on the last character.
 
 ## 0.15.1 - 2026-11-29
 
