@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.15.2 - 2026-12-04
 
 - Ctrl+O, resizing the window and resuming a session lay out the entries on
   screen before showing them and the rest a few milliseconds at a time between
