@@ -8,7 +8,7 @@ use crate::tui::screen::{self, Screen};
 use crate::tui::web::grid::{encode, Changes, Grid};
 use crate::tui::web::input::Input;
 use crate::tui::web::serve::{Served, LEFT};
-use crate::tui::{drive, finish, start, theme, ui, Ending, Host, POLL_EVERY};
+use crate::tui::{ask, drive, finish, start, theme, ui, Ending, Host, Theme, POLL_EVERY};
 use anyhow::{bail, Context, Result};
 use ratatui::backend::{Backend, ClearType};
 use ratatui::buffer::{self, CellWidth};
@@ -426,6 +426,7 @@ pub(crate) fn fixed_token(token: &str) -> Result<String, String> {
     Ok(token.to_owned())
 }
 
+/// `theme` overrides the one the background of the terminal smol web runs in asks for
 pub(crate) fn run(
     command: &[OsString],
     model: Option<String>,
@@ -433,7 +434,15 @@ pub(crate) fn run(
     address: SocketAddr,
     token: Option<String>,
     here: bool,
+    theme: Option<Theme>,
 ) -> Result<()> {
+    // Asked before raw mode, before the thread that reads the terminal's input, and before the
+    // page goes out in the theme's colors
+    let answers = here.then(ask);
+    let background = answers.and_then(|told| told.background);
+    let chosen = theme::chosen(theme, background);
+    theme::set(chosen);
+
     let token = match token {
         Some(token) => token,
         None => {
@@ -483,8 +492,7 @@ pub(crate) fn run(
     let ending = Ending::catch();
     let mirror = match here {
         true => {
-            // Asked before raw mode, and before the thread below reads the terminal's input
-            let kitty = picture::kitty_here();
+            let kitty = answers.is_some_and(picture::shown);
             let screen = Screen::enter()?;
             let (columns, rows) = terminal::size()?;
             let stop = Arc::new(AtomicBool::new(false));

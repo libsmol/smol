@@ -65,8 +65,8 @@ mod terminal {
 mod terminal {
     use crate::chat::IMAGE_FORMATS;
     use crate::tui::clipboard::{NO_IMAGE, UNREADABLE};
-    use crate::tui::multiplexed;
     use crate::tui::tty::{self, Tty, REPLY_WAIT};
+    use crate::tui::{answers, multiplexed};
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
     use reaper::cause;
@@ -104,7 +104,8 @@ mod terminal {
     /// None when the terminal can't pass its clipboard on
     pub(crate) fn image() -> Option<Result<Vec<u8>, String>> {
         // A terminal that gave no name may print the query, as Terminal.app does
-        if multiplexed() || !tty::named() {
+        let named = answers().is_some_and(|told| !told.name.is_empty());
+        if multiplexed() || !named {
             return None;
         }
         let tty = Tty::open().ok()?;

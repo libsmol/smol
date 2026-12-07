@@ -7,6 +7,21 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- smol draws in Alucard, Dracula's light theme, where the terminal's background
+  is light, which it asks the terminal for along with its name, also inside
+  tmux, screen and Zellij, and `--theme light` or `--theme dark` picks one
+  whatever the background. Windows, where smol can't ask, stays dark unless
+  told. smol web's page takes the same colors.
+- In terminals with 256 colors, as Terminal.app and the Linux console, each
+  color of the theme shows as one picked for its hue and its contrast with the
+  background instead of the nearest one, so Dracula's comments read at a
+  contrast of 4.0 where they read at 2.4, and the terminal's own background
+  around the window matches the screen's.
+- smol web asks the terminal before it starts the agent, so a Ctrl+C while the
+  terminal keeps quiet ends it at once, where it ended 2 seconds later.
+
 ## 0.15.3 - 2026-12-07
 
 - smol asks the terminal whether it shows kitty's Unicode placeholders, which

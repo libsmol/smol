@@ -200,7 +200,10 @@ Run `smol` in the directory you want to work in, then type a task.
 | `:quit` | Quit. |
 
 `smol "<task>"` starts with a task, `smol --resume latest` resumes the last
-session and `smol --model <name>` picks the model. Sessions are saved as JSON
+session and `smol --model <name>` picks the model. smol draws in Dracula's
+colors, or in those of Alucard, its light theme, where the terminal's
+background is light, and `--theme light` or `--theme dark` picks one whatever
+the background, as on Windows, where smol can't ask. Sessions are saved as JSON
 in a folder for each working directory under `~/.smol/projects`, with copies of
 the images and videos the model looked at, and resume only in the directory
 they were started in.
@@ -208,7 +211,7 @@ they were started in.
 ### In a browser
 
 `smol web` shows the same screen in browsers as well as in the terminal it runs
-in, and takes `--resume` and `--model` too. It prints an address with a token
+in, and takes `--resume`, `--model` and `--theme` too. It prints an address with a token
 made for this run; opening it sets a cookie and drops the token from the
 address. `--token` gives a token of at least 16 letters, digits or `-._~` to
 use on every run instead, so a browser that came in once stays in across

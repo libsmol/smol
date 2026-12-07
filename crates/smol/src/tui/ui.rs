@@ -560,6 +560,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let width = usize::from(status.width);
     let line = spread(brand, help, width);
     frame.render_widget(line, status);
+
+    theme::paint(frame.buffer_mut());
 }
 
 /// The first word of each part is the key

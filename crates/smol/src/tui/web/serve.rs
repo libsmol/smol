@@ -1,4 +1,5 @@
 use crate::tui::picture::Pictures;
+use crate::tui::theme;
 use crate::tui::web::input::decode;
 use crate::tui::web::{Arrival, Who};
 use httparse::{Request, Status, EMPTY_HEADER};
@@ -215,7 +216,10 @@ impl Server {
                 SCRIPT.as_bytes(),
                 "",
             ),
-            "/style.css" => reply(&mut stream, "200 OK", "text/css", STYLE.as_bytes(), ""),
+            "/style.css" => {
+                let style = theme::css() + STYLE;
+                reply(&mut stream, "200 OK", "text/css", style.as_bytes(), "");
+            }
 
             "/ws" => {
                 // SameSite still sends the cookie from a page of this site on another port

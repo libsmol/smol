@@ -66,9 +66,16 @@ impl Screen {
         };
         panic::set_hook(Box::new(hook));
 
+        // SSH drops COLORTERM, so only terminals known to lack truecolor get 256 colors
+        let term = env::var("TERM").unwrap_or_default();
+        let program = env::var("TERM_PROGRAM").unwrap_or_default();
+        let truecolor = term != "linux" && program != "Apple_Terminal";
+
         let setup = || -> io::Result<_> {
-            // The margins around the window and cells not yet redrawn need this background too
-            let colors = format!("\x1b]10;{FG}\x1b\\\x1b]11;{BG}\x1b\\");
+            // The margins around the window and cells not yet redrawn need the cells' background
+            let fg = theme::shown(FG, truecolor);
+            let bg = theme::shown(BG, truecolor);
+            let colors = format!("\x1b]10;{fg}\x1b\\\x1b]11;{bg}\x1b\\");
             execute!(
                 stdout(),
                 EnterAlternateScreen,
@@ -89,10 +96,6 @@ impl Screen {
         };
         let terminal = setup().inspect_err(|_| restore())?;
 
-        // SSH drops COLORTERM, so only terminals known to lack truecolor get 256 colors
-        let term = env::var("TERM").unwrap_or_default();
-        let program = env::var("TERM_PROGRAM").unwrap_or_default();
-        let truecolor = term != "linux" && program != "Apple_Terminal";
         let notifier = match multiplexed() {
             true => Notifier::Bell,
             false => notifier(&term, &program),

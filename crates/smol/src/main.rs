@@ -1,4 +1,5 @@
 use crate::tui::web;
+use crate::tui::Theme;
 use anyhow::{bail, Result};
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
@@ -35,6 +36,9 @@ struct Cli {
     /// model to use, as the agent names it; defaults to the agent's choice
     #[arg(long, global = true)]
     model: Option<String>,
+    /// colors; defaults to the one the terminal's background asks for, else dark
+    #[arg(long, global = true, value_enum)]
+    theme: Option<Theme>,
 }
 
 #[derive(Subcommand)]
@@ -85,10 +89,10 @@ fn run() -> Result<()> {
     let command = [program.into_os_string()];
     let resume = cli.resume.as_deref();
     match cli.mode {
-        Some(Mode::Web { listen, token }) => {
-            web::run(&command, cli.model, resume, listen, token, terminal)
-        }
-        None => tui::run(&command, cli.model, resume, cli.prompt),
+        Some(Mode::Web { listen, token }) => web::run(
+            &command, cli.model, resume, listen, token, terminal, cli.theme,
+        ),
+        None => tui::run(&command, cli.model, resume, cli.prompt, cli.theme),
     }
 }
 

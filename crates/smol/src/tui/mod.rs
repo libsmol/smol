@@ -16,7 +16,7 @@ use std::io::stdout;
 #[cfg(unix)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -38,6 +38,8 @@ mod transcript;
 mod tty;
 mod ui;
 pub(crate) mod web;
+
+pub(crate) use crate::tui::theme::Theme;
 
 const POLL_EVERY: Duration = Duration::from_millis(30);
 
@@ -153,6 +155,38 @@ pub(crate) fn remote() -> bool {
     names.iter().any(Option::is_some)
 }
 
+/// What the terminal told of itself when smol started, empty where it wasn't asked
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Answers {
+    /// What it named itself in XTVERSION, empty when it gave no name
+    pub(crate) name: String,
+    /// Its background, as it answered OSC 11
+    pub(crate) background: Option<(u8, u8, u8)>,
+    /// It took a Kitty graphics query
+    pub(crate) graphics: bool,
+    /// Whether it shows Unicode placeholders, as the feature query kitty 0.50 added tells, which
+    /// a terminal that doesn't know the query leaves unanswered
+    pub(crate) placeholders: Option<bool>,
+}
+
+static ANSWERS: OnceLock<Answers> = OnceLock::new();
+
+/// Asks the terminal once, which must come before the TUI enters raw mode, while Windows hands
+/// smol console events instead of the terminal's replies and is told nothing
+pub(crate) fn ask() -> &'static Answers {
+    #[cfg(unix)]
+    let asking = tty::asked;
+    #[cfg(not(unix))]
+    let asking = Answers::default;
+    ANSWERS.get_or_init(asking)
+}
+
+/// What `ask` was told, None before it asked
+#[cfg(unix)]
+pub(crate) fn answers() -> Option<&'static Answers> {
+    ANSWERS.get()
+}
+
 /// What shows the TUI and passes on its input
 pub(crate) trait Host {
     /// Whether the app asking to quit ends it, where a host may instead let go of only the device that asked
@@ -222,13 +256,18 @@ pub(crate) fn drive(app: &mut App, host: &mut impl Host, ending: &Ending) -> Res
     Ok(())
 }
 
+/// `theme` overrides the one the terminal's background asks for
 pub(crate) fn run(
     command: &[OsString],
     model: Option<String>,
     resume: Option<&str>,
     task: Option<String>,
+    theme: Option<Theme>,
 ) -> Result<()> {
-    let kitty = picture::kitty_here();
+    let answers = ask();
+    let chosen = theme::chosen(theme, answers.background);
+    theme::set(chosen);
+    let kitty = picture::shown(answers);
     let mut app = start(command, model, resume, kitty, Box::new(Local))?;
     if let Some(task) = task.filter(|task| !task.is_empty()) {
         app.submit_text(&task);

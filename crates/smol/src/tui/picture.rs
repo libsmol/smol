@@ -1,9 +1,7 @@
 use crate::chat::{resolved, IMAGE_FORMATS};
 #[cfg(not(unix))]
-use crate::tui::remote;
-#[cfg(unix)]
-use crate::tui::tty::{self, Raw, Tty, REPLY_WAIT};
-use crate::tui::{multiplexed, screen, theme};
+use crate::tui::{multiplexed, remote};
+use crate::tui::{screen, theme, Answers};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use image::imageops::{self, FilterType};
@@ -12,17 +10,11 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba, 
 use ratatui::buffer::Cell;
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
-#[cfg(unix)]
-use signal_hook::consts::SIGINT;
-#[cfg(unix)]
-use signal_hook::low_level;
 use std::collections::HashMap;
 #[cfg(not(unix))]
 use std::env;
 use std::fs::{self, File};
 use std::hash::Hash;
-#[cfg(unix)]
-use std::io::ErrorKind;
 use std::io::{self, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str;
@@ -76,28 +68,8 @@ const FETCH_WAIT: Duration = Duration::from_secs(10);
 const MAX_CHUNK_BYTES: usize = 4096;
 /// Colors carry the ids, and a larger image id would need a third diacritic
 const MAX_ID: u32 = (1 << 24) - 1;
-/// DA1 alone, which every terminal answers in turn, so only a terminal that answers in time is
-/// asked more, and one answering late puts in only this answer, which crossterm drops
-#[cfg(unix)]
-const PROBE: &str = "\x1b[c";
-/// The terminal's name, then DA1, whose answer ends the wait before a later answer could be typed
-/// into the input
-#[cfg(unix)]
-const NAME_QUERY: &str = "\x1b[>q\x1b[c";
-/// Kitty graphics and Unicode placeholders, by the feature query kitty 0.50 added, then DA1, asked
-/// only of a terminal that gave its name, as Terminal.app prints the strings it doesn't know
-#[cfg(unix)]
-const GRAPHICS_QUERY: &str = concat!(
-    "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\",
-    "\x1b_Gi=32,a=q,e=T,U=1\x1b\\",
-    "\x1b[c",
-);
 /// The first kitty that shows Unicode placeholders
-#[cfg(unix)]
 const MIN_KITTY_VERSION: [u32; 2] = [0, 28];
-/// What Ctrl+C sends in raw mode, where it raises no signal
-#[cfg(unix)]
-const CTRL_C: u8 = 0x03;
 
 /// A file's modification time and size, which change when it is written again
 type Stamp = (SystemTime, u64);
@@ -191,134 +163,21 @@ pub(crate) fn set_kitty(drawn: bool) {
     KITTY.set(drawn).expect("kitty");
 }
 
-/// Kitty images are drawn only outside a multiplexer and where the terminal shows Unicode
-/// placeholders, which is asked before the TUI enters raw mode, since asking turns it off
-pub(crate) fn kitty_here() -> bool {
-    // Tests run in whatever terminal started them, and multiplexers keep graphics to themselves,
-    // where GNU screen takes the query for its status line
-    if cfg!(test) || multiplexed() {
-        return false;
-    }
-
-    #[cfg(unix)]
-    {
-        let Ok(tty) = Tty::open() else {
-            return false;
-        };
-        let Ok(raw) = Raw::enter() else {
-            return false;
-        };
-        let send = |text: &str| tty.send(text);
-        let receive = |wait: Duration| tty.receive(wait);
-        let told = answered(send, receive);
-        // A Ctrl+C typed meanwhile ends smol as it would outside raw mode, which must be off first
-        drop(raw);
-
-        let told = match told {
-            Ok(told) => told,
-            Err(e) if e.kind() == ErrorKind::Interrupted => {
-                low_level::raise(SIGINT).ok();
-                return false;
-            }
-            Err(_) => return false,
-        };
-        tty::set_named(told.named);
-        told.placeholders
-    }
-
-    // Windows hands smol console events, not the terminal's bytes, so terminals are told by the
-    // TERM they set, since other variables pass on to terminals started from their shells
+/// Kitty images are drawn only where the terminal shows Unicode placeholders, which it was asked
+/// outside a multiplexer
+pub(crate) fn shown(answers: &Answers) -> bool {
+    // Terminals from before feature queries are told by name
+    let named = answers.graphics && listed(&answers.name);
+    let told = answers.placeholders.unwrap_or(named);
     #[cfg(not(unix))]
-    {
-        let term = env::var("TERM").unwrap_or_default();
-        let own = matches!(term.as_str(), "xterm-kitty" | "xterm-ghostty");
-        // Ghostty's ssh-env sends TERM_PROGRAM with a plain xterm TERM, which a terminal started
-        // from Ghostty's shell may also have
-        let program = env::var("TERM_PROGRAM").unwrap_or_default();
-        let forwarded = remote() && program == "ghostty" && term == "xterm-256color";
-        own || forwarded
-    }
+    let told = told || termed();
+    told
 }
 
-/// What the terminal told of itself when smol started
-#[cfg(unix)]
-#[derive(Debug, PartialEq)]
-struct Told {
-    named: bool,
-    placeholders: bool,
-}
-
-/// What the terminal told as it answered `PROBE`, then `NAME_QUERY` if it answered in time, then
-/// `GRAPHICS_QUERY` if it gave a name but tmux's, each up to its answer to DA1 or for
-/// `REPLY_WAIT`, dropping whatever else arrives, such as keys typed meanwhile, and failing as
-/// `Interrupted` on Ctrl+C
-#[cfg(unix)]
-fn answered(
-    mut send: impl FnMut(&str) -> io::Result<()>,
-    mut receive: impl FnMut(Duration) -> io::Result<Vec<u8>>,
-) -> io::Result<Told> {
-    send(PROBE)?;
-
-    let mut deadline = Instant::now() + REPLY_WAIT;
-    let mut buffer = Vec::new();
-    // Queries sent after the probe
-    let mut asked = 0;
-    let mut version = String::new();
-    let mut graphics = false;
-    let mut features = None;
-    'reading: loop {
-        let wait = deadline.saturating_duration_since(Instant::now());
-        if wait.is_zero() {
-            break;
-        }
-        let bytes = receive(wait)?;
-        // The terminal's answers hold no control characters but ESC and BEL
-        if bytes.contains(&CTRL_C) {
-            return Err(io::Error::from(ErrorKind::Interrupted));
-        }
-        buffer.extend(bytes);
-
-        for sequence in tty::split(&mut buffer) {
-            let body = sequence.body;
-            match sequence.kind {
-                b'[' if body.starts_with('?') && body.ends_with('c') => {
-                    // tmux takes an APC string for the pane's title, which its status line shows
-                    let titles = version.starts_with("tmux ");
-                    let next = match asked {
-                        0 => NAME_QUERY,
-                        1 if !version.is_empty() && !titles => GRAPHICS_QUERY,
-                        _ => break 'reading,
-                    };
-                    send(next)?;
-                    asked += 1;
-                    deadline = Instant::now() + REPLY_WAIT;
-                }
-                b'P' => {
-                    if let Some(text) = body.strip_prefix(">|") {
-                        version = text.to_owned();
-                    }
-                }
-                b'_' => {
-                    let Some(reply) = body.strip_prefix('G') else {
-                        continue;
-                    };
-                    let (keys, message) = reply.split_once(';').unwrap_or((reply, ""));
-                    let keys: Vec<&str> = keys.split(',').collect();
-                    if keys.contains(&"i=31") {
-                        graphics = message == "OK";
-                    }
-                    // A terminal that doesn't know feature queries leaves out `e`
-                    if keys.contains(&"i=32") && keys.contains(&"e=T") {
-                        features = Some(keys.contains(&"U=1"));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let (name, rest) = version.split_once(['(', ' ']).unwrap_or((&version, ""));
-    let listed = match name {
+/// Ghostty, and kitty from the version that shows Unicode placeholders, as XTVERSION names them
+fn listed(name: &str) -> bool {
+    let (name, rest) = name.split_once(['(', ' ']).unwrap_or((name, ""));
+    match name {
         "ghostty" => true,
         "kitty" => {
             let numbers = rest.trim_end_matches(')').split('.');
@@ -326,13 +185,20 @@ fn answered(
             numbers[..] >= MIN_KITTY_VERSION[..]
         }
         _ => false,
-    };
-    // Terminals from before feature queries are told by name
-    let placeholders = features.unwrap_or(graphics && listed);
-    Ok(Told {
-        named: !version.is_empty(),
-        placeholders,
-    })
+    }
+}
+
+/// Windows hands smol console events, not the terminal's replies, so terminals are told by the TERM
+/// they set, since other variables pass on to terminals started from their shells
+#[cfg(not(unix))]
+fn termed() -> bool {
+    let term = env::var("TERM").unwrap_or_default();
+    let own = matches!(term.as_str(), "xterm-kitty" | "xterm-ghostty");
+    // Ghostty's ssh-env sends TERM_PROGRAM with a plain xterm TERM, which a terminal started from
+    // Ghostty's shell may also have
+    let program = env::var("TERM_PROGRAM").unwrap_or_default();
+    let forwarded = remote() && program == "ghostty" && term == "xterm-256color";
+    !multiplexed() && (own || forwarded)
 }
 
 pub(crate) fn loaded() -> u64 {
@@ -708,7 +574,7 @@ fn halves(pixels: &RgbaImage, columns: u32, rows: u32) -> Lines {
 /// Transparent parts show the conversation's background
 fn blended(pixel: &Rgba<u8>) -> Color {
     let [red, green, blue, alpha] = pixel.0.map(u16::from);
-    let (under_red, under_green, under_blue) = match theme::BG {
+    let (under_red, under_green, under_blue) = match theme::rgb(theme::BG) {
         Color::Rgb(red, green, blue) => (red, green, blue),
         _ => (0, 0, 0),
     };
@@ -846,20 +712,6 @@ pub(crate) fn original(source: &Source) -> Result<(Vec<u8>, ImageFormat), String
 #[cfg(all(test, unix))]
 mod tests {
     use crate::tui::picture::*;
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
-
-    const TAKEN: &str = "\x1b_Gi=31;OK\x1b\\";
-    const DA1: &str = "\x1b[?62;22;52c";
-    const AFTER: &str = "\x1b[B";
-
-    fn named(text: &str) -> String {
-        format!("typed naïve café\x1bP>|{text}\x1b\\{DA1}")
-    }
-
-    fn featured(keys: &str) -> String {
-        format!("\x1b_Gi=32{keys};OK\x1b\\")
-    }
 
     /// A device reports no size and would be read forever
     #[test]
@@ -868,93 +720,30 @@ mod tests {
         assert_eq!(read(Path::new("/dev")), None);
     }
 
-    /// The terminal answers each query as it arrives, whole or a byte at a time, and DA1's answer
-    /// to the last query ends the reading, so the arrow key after it stays unread
+    /// The feature query's answer decides, and without one only the graphics query and a listed
+    /// name together do
     #[test]
-    fn terminals_told() {
-        // Kitty graphics without feature queries, as kitty before 0.50 and WezTerm answer
-        let unfeatured = format!("{TAKEN}{}", featured(""));
-        let refused = "\x1b_Gi=31;EINVAL:bad\x1b\\".to_owned();
+    fn placeholders_told() {
         let cases = [
-            (named("kitty(0.50.1)"), featured(",e=T,C=1,U=1"), true),
-            (named("kitty(0.36.4)"), unfeatured.clone(), true),
-            (named("kitty(0.28.0)"), unfeatured.clone(), true),
-            (named("kitty(0.26.5)"), unfeatured.clone(), false),
-            (named("ghostty 1.2.3"), TAKEN.to_owned(), true),
-            (named("libghostty"), TAKEN.to_owned(), false),
-            (
-                named("ghostty 1.3.0"),
-                format!("{TAKEN}{}", featured(",e=T")),
-                false,
-            ),
-            (named("WezTerm 20240203-110809-5046fc22"), unfeatured, false),
-            (named("kitty(0.36.4)"), refused, false),
-            (named("XTerm(390)"), String::new(), false),
-            (named("tmux 3.4"), TAKEN.to_owned(), false),
-            (DA1.to_owned(), TAKEN.to_owned(), false),
-            (String::new(), String::new(), false),
+            ("kitty(0.50.1)", false, Some(true), true),
+            ("kitty(0.50.1)", true, Some(false), false),
+            ("kitty(0.36.4)", true, None, true),
+            ("kitty(0.28.0)", true, None, true),
+            ("kitty(0.26.5)", true, None, false),
+            ("kitty(0.36.4)", false, None, false),
+            ("ghostty 1.2.3", true, None, true),
+            ("libghostty", true, None, false),
+            ("WezTerm 20240203-110809-5046fc22", true, None, false),
+            ("", true, None, false),
         ];
-
-        for (name, graphics, shown) in cases {
-            let gave = name.contains("\x1bP>|");
-            let titles = name.contains("\x1bP>|tmux ");
-            let probed = match name.is_empty() {
-                true => String::new(),
-                false => DA1.to_owned(),
+        for (name, graphics, placeholders, wanted) in cases {
+            let answers = Answers {
+                name: name.to_owned(),
+                graphics,
+                placeholders,
+                ..Answers::default()
             };
-            for size in [usize::MAX, 1] {
-                let pending = RefCell::new(VecDeque::new());
-                let mut sent = Vec::new();
-                let send = |text: &str| {
-                    let answer = match text {
-                        PROBE => probed.clone(),
-                        NAME_QUERY => name.clone(),
-                        _ => format!("{graphics}{DA1}{AFTER}"),
-                    };
-                    pending.borrow_mut().extend(answer.into_bytes());
-                    sent.push(text.to_owned());
-                    Ok(())
-                };
-                let receive = |wait: Duration| -> io::Result<Vec<u8>> {
-                    let mut pending = pending.borrow_mut();
-                    if pending.is_empty() {
-                        thread::sleep(wait);
-                    }
-                    let count = size.min(pending.len());
-                    Ok(pending.drain(..count).collect())
-                };
-
-                let told = answered(send, receive).expect("answered");
-                let wanted = Told {
-                    named: gave,
-                    placeholders: shown,
-                };
-                assert_eq!(told, wanted, "{name:?} {graphics:?} {size}");
-                let asked = match (gave && !titles, name.is_empty()) {
-                    (true, _) => vec![PROBE, NAME_QUERY, GRAPHICS_QUERY],
-                    (false, false) => vec![PROBE, NAME_QUERY],
-                    (false, true) => vec![PROBE],
-                };
-                assert_eq!(sent, asked, "{name:?}");
-                if gave && !titles && size == 1 {
-                    assert_eq!(pending.borrow().len(), AFTER.len(), "{name:?}");
-                }
-            }
+            assert_eq!(shown(&answers), wanted, "{answers:?}");
         }
-    }
-
-    /// Ctrl+C typed while the terminal keeps quiet ends the asking at once
-    #[test]
-    fn interrupt_stops_asking() {
-        let mut typed = ["naïve café\x03"].into_iter();
-        let send = |_: &str| Ok(());
-        let receive = |_: Duration| -> io::Result<Vec<u8>> {
-            let bytes = typed.next().unwrap_or_default();
-            Ok(bytes.as_bytes().to_vec())
-        };
-
-        let told = answered(send, receive);
-        let kind = told.map_err(|e| e.kind());
-        assert_eq!(kind, Err(ErrorKind::Interrupted));
     }
 }

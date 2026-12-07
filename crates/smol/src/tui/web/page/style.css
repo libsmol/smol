@@ -1,11 +1,6 @@
-/* The colors are theme.rs's, and app.js paints the screen with --bg, --fg and --font */
+/* serve.rs puts the colors of the theme before this, and app.js paints the screen with --bg, --fg
+   and --font */
 :root {
-  --bg: #282a36;
-  --band: #343746;
-  --line: #44475a;
-  --fg: #f8f8f2;
-  --comment: #6272a4;
-  --purple: #bd93f9;
   --font: "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Noto Sans Mono CJK SC", "PingFang SC", "Microsoft YaHei", monospace;
 }
 
@@ -124,7 +119,7 @@ textarea {
 }
 
 #bar button.down {
-  background: var(--comment);
+  background: var(--line);
   color: var(--fg);
   transform: scale(0.92);
   transition: none;
