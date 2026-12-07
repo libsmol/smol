@@ -66,16 +66,14 @@ mod terminal {
     use crate::chat::IMAGE_FORMATS;
     use crate::tui::clipboard::{NO_IMAGE, UNREADABLE};
     use crate::tui::multiplexed;
+    use crate::tui::tty::{self, Tty, REPLY_WAIT};
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
     use reaper::cause;
     use std::collections::VecDeque;
-    use std::fs::File;
-    use std::io::{self, stdout, ErrorKind, Read, Write};
-    use std::os::fd::AsRawFd;
+    use std::io;
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
-    use std::{mem, ptr};
 
     /// Asks whether the terminal knows OSC 5522
     const QUERY: &str = "\x1b[?5522$p";
@@ -83,16 +81,10 @@ mod terminal {
     const LIST: &str = "\x1b]5522;type=read;Lg==\x1b\\";
     /// "smol", the name the terminal shows when it asks the user
     const NAME: &str = "c21vbA==";
-    const OSC_START: &[u8] = b"\x1b]5522;";
-    const MODE_START: &[u8] = b"\x1b[?5522;";
-    const ESC: u8 = 0x1b;
-    const BEL: u8 = 0x07;
-    const MAX_READ_BYTES: usize = 64 * 1024;
-    /// For the answer to `QUERY`, and between reads while waiting on the terminal
-    const REPLY_WAIT: Duration = match cfg!(test) {
-        true => Duration::from_millis(50),
-        false => Duration::from_secs(2),
-    };
+    /// How the body of a reply to `LIST` or a read begins
+    const OSC_START: &str = "5522;";
+    /// How the body of the answer to `QUERY` begins
+    const MODE_START: &str = "?5522;";
 
     /// Lets the user allow every read of this run at once
     static PASSWORD: OnceLock<String> = OnceLock::new();
@@ -111,56 +103,15 @@ mod terminal {
 
     /// None when the terminal can't pass its clipboard on
     pub(crate) fn image() -> Option<Result<Vec<u8>, String>> {
-        if multiplexed() {
+        // A terminal that gave no name may print the query, as Terminal.app does
+        if multiplexed() || !tty::named() {
             return None;
         }
-        let tty = File::open("/dev/tty").ok()?;
+        let tty = Tty::open().ok()?;
 
-        let send = |text: &str| {
-            let mut out = stdout();
-            out.write_all(text.as_bytes())?;
-            out.flush()
-        };
+        let send = |text: &str| tty.send(text);
         // Reads past the event reader, which reads nothing while the app handles a key
-        let receive = |wait: Duration| -> io::Result<Vec<u8>> {
-            let fd = tty.as_raw_fd();
-            // A set holds only the first FD_SETSIZE descriptors
-            if fd as usize >= libc::FD_SETSIZE {
-                return Err(io::Error::from(ErrorKind::InvalidInput));
-            }
-
-            // macOS can't poll a terminal device, which select can wait on
-            // SAFETY: An all-zero fd_set is a valid empty set
-            let mut ready: libc::fd_set = unsafe { mem::zeroed() };
-            // SAFETY: The descriptor is below FD_SETSIZE
-            unsafe { libc::FD_SET(fd, &mut ready) };
-            let mut timeout = libc::timeval {
-                tv_sec: wait.as_secs() as libc::time_t,
-                tv_usec: wait.subsec_micros() as libc::suseconds_t,
-            };
-            let null = ptr::null_mut();
-            // SAFETY: The set and the timeout outlive the call
-            let count = unsafe { libc::select(fd + 1, &mut ready, null, null, &mut timeout) };
-            match count {
-                0 => return Ok(Vec::new()),
-                count if count < 0 => {
-                    let error = io::Error::last_os_error();
-                    return match error.kind() {
-                        ErrorKind::Interrupted => Ok(Vec::new()),
-                        _ => Err(error),
-                    };
-                }
-                _ => {}
-            }
-
-            let mut bytes = vec![0; MAX_READ_BYTES];
-            let read = (&tty).read(&mut bytes)?;
-            if read == 0 {
-                return Err(io::Error::from(ErrorKind::UnexpectedEof));
-            }
-            bytes.truncate(read);
-            Ok(bytes)
-        };
+        let receive = |wait: Duration| tty.receive(wait);
         let read = exchanged(send, receive);
         read.transpose()
     }
@@ -271,70 +222,151 @@ mod terminal {
     /// Takes the replies complete in `buffer`, and keeps only what may begin the next one
     fn parsed(buffer: &mut Vec<u8>) -> Vec<Reply> {
         let mut replies = Vec::new();
-        let mut at = 0;
-        let kept = loop {
-            let Some(found) = buffer[at..].iter().position(|&byte| byte == ESC) else {
-                break buffer.len();
-            };
-            let start = at + found;
-            let rest = &buffer[start..];
-            if OSC_START.starts_with(rest) || MODE_START.starts_with(rest) {
-                break start;
-            }
-
-            if let Some(body) = rest.strip_prefix(MODE_START) {
-                let Some(end) = body.windows(2).position(|pair| pair == b"$y") else {
-                    break start;
-                };
-                let known = !matches!(&body[..end], b"0" | b"4");
-                replies.push(Reply::Mode(known));
-                at = start + MODE_START.len() + end + 2;
-                continue;
-            }
-            let Some(body) = rest.strip_prefix(OSC_START) else {
-                at = start + 1;
-                continue;
-            };
-
-            let Some(end) = body.iter().position(|&byte| byte == BEL || byte == ESC) else {
-                break start;
-            };
-            let terminator = match body[end] {
-                BEL => 1,
-                _ => 2,
-            };
-            if end + terminator > body.len() {
-                break start;
-            }
-            at = start + OSC_START.len() + end + terminator;
-
-            let inside = String::from_utf8_lossy(&body[..end]);
-            let (metadata, payload) = inside.split_once(';').unwrap_or((&inside, ""));
-            let mut read = false;
-            let mut status = String::new();
-            let mut mime = String::new();
-            for pair in metadata.split(':') {
-                match pair.split_once('=') {
-                    Some(("type", "read")) => read = true,
-                    Some(("status", value)) => status = value.to_owned(),
-                    Some(("mime", value)) => {
-                        let decoded = STANDARD.decode(value).unwrap_or_default();
-                        mime = String::from_utf8_lossy(&decoded).into_owned();
-                    }
-                    _ => {}
+        for sequence in tty::split(buffer) {
+            let body = sequence.body.as_str();
+            match sequence.kind {
+                b'[' => {
+                    let mode = body.strip_prefix(MODE_START);
+                    let Some(mode) = mode.and_then(|rest| rest.strip_suffix("$y")) else {
+                        continue;
+                    };
+                    let known = !matches!(mode, "0" | "4");
+                    replies.push(Reply::Mode(known));
                 }
+                b']' => {
+                    let Some(inside) = body.strip_prefix(OSC_START) else {
+                        continue;
+                    };
+                    let (metadata, payload) = inside.split_once(';').unwrap_or((inside, ""));
+                    let mut read = false;
+                    let mut status = String::new();
+                    let mut mime = String::new();
+                    for pair in metadata.split(':') {
+                        match pair.split_once('=') {
+                            Some(("type", "read")) => read = true,
+                            Some(("status", value)) => status = value.to_owned(),
+                            Some(("mime", value)) => {
+                                let decoded = STANDARD.decode(value).unwrap_or_default();
+                                mime = String::from_utf8_lossy(&decoded).into_owned();
+                            }
+                            _ => {}
+                        }
+                    }
+                    if read {
+                        let payload = payload.to_owned();
+                        replies.push(Reply::Read {
+                            status,
+                            mime,
+                            payload,
+                        });
+                    }
+                }
+                _ => {}
             }
-            if read {
-                let payload = payload.to_owned();
-                replies.push(Reply::Read {
-                    status,
-                    mime,
-                    payload,
-                });
-            }
-        };
+        }
 
-        buffer.drain(..kept);
         replies
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use crate::tui::clipboard::terminal::{exchanged, LIST, QUERY};
+        use crate::tui::clipboard::NO_IMAGE;
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
+        use std::io;
+        use std::thread;
+        use std::time::Duration;
+
+        const KNOWN: &str = "\x1b[?5522;1$y";
+
+        /// What the terminal answers, a byte at a time when `split`, and what smol sent it
+        fn exchange(
+            answers: &[String],
+            split: bool,
+        ) -> (Result<Option<Vec<u8>>, String>, Vec<String>) {
+            let bytes = answers.concat().into_bytes();
+            let size = match split {
+                true => 1,
+                false => bytes.len().max(1),
+            };
+            let mut chunks = bytes.chunks(size);
+            let mut sent = Vec::new();
+            let send = |text: &str| {
+                sent.push(text.to_owned());
+                Ok(())
+            };
+            let receive = |wait: Duration| -> io::Result<Vec<u8>> {
+                let Some(chunk) = chunks.next() else {
+                    thread::sleep(wait);
+                    return Ok(Vec::new());
+                };
+                Ok(chunk.to_vec())
+            };
+            let read = exchanged(send, receive);
+            (read, sent)
+        }
+
+        fn read(status: &str, mime: &str, payload: &[u8]) -> String {
+            let mime = STANDARD.encode(mime);
+            let payload = STANDARD.encode(payload);
+            format!("\x1b]5522;type=read:status={status}:mime={mime};{payload}\x1b\\")
+        }
+
+        fn listed(types: &str) -> Vec<String> {
+            let types = types.as_bytes();
+            vec![
+                KNOWN.to_owned(),
+                read("OK", "", b""),
+                read("DATA", ".", types),
+                read("DONE", "", b""),
+            ]
+        }
+
+        /// Keys typed meanwhile and replies cut anywhere are passed over
+        #[test]
+        fn image_read() {
+            let png = "\u{89}PNG café naïve".as_bytes();
+            let mut answers = vec!["typed café".to_owned()];
+            answers.extend(listed("text/plain image/png"));
+            answers.push("\x1b[A".to_owned());
+            answers.push(read("OK", "", b""));
+            answers.push(read("DATA", "image/png", &png[..7]));
+            answers.push(read("DATA", "image/png", &png[7..]));
+            answers.push(read("DONE", "", b""));
+
+            for split in [false, true] {
+                let (image, sent) = exchange(&answers, split);
+                assert_eq!(image, Ok(Some(png.to_vec())));
+                assert_eq!(sent[..2], [QUERY, LIST]);
+                let mime = STANDARD.encode("image/png");
+                assert!(sent[2].ends_with(&format!(";{mime}\x1b\\")), "{sent:?}");
+            }
+        }
+
+        #[test]
+        fn mode_unknown() {
+            for answer in ["\x1b[?5522;0$y", "\x1b[?5522;4$y", ""] {
+                let answers = [answer.to_owned()];
+                let (image, sent) = exchange(&answers, false);
+                assert_eq!(image, Ok(None));
+                assert_eq!(sent, [QUERY]);
+            }
+        }
+
+        #[test]
+        fn reads_refused() {
+            let answers = listed("text/plain text/html");
+            let (image, _) = exchange(&answers, false);
+            assert_eq!(image, Err(NO_IMAGE.to_owned()));
+
+            let mut answers = listed("image/png");
+            answers.push(read("EPERM", "", b""));
+            let (image, _) = exchange(&answers, false);
+            assert!(
+                image.as_ref().is_err_and(|error| error != NO_IMAGE),
+                "{image:?}"
+            );
+        }
     }
 }

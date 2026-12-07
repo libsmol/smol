@@ -483,6 +483,8 @@ pub(crate) fn run(
     let ending = Ending::catch();
     let mirror = match here {
         true => {
+            // Asked before raw mode, and before the thread below reads the terminal's input
+            let kitty = picture::kitty_here();
             let screen = Screen::enter()?;
             let (columns, rows) = terminal::size()?;
             let stop = Arc::new(AtomicBool::new(false));
@@ -531,7 +533,7 @@ pub(crate) fn run(
             Some(Mirror {
                 screen,
                 device,
-                kitty: picture::kitty_here(),
+                kitty,
                 stale: true,
                 stop,
             })

@@ -183,9 +183,9 @@ Run `smol` in the directory you want to work in, then type a task.
   other terminals and inside tmux, screen or Zellij, paste the image in smol
   web instead.
 - An image the answer puts on a line of its own, as `![label](chart.png)` or a
-  web address, shows in the conversation: sharp in Ghostty and kitty when
-  `TERM` names them or Ghostty sends its name over SSH, in colored blocks in
-  other terminals and inside tmux,
+  web address, shows in the conversation: sharp in terminals that say they
+  show kitty's Unicode placeholders, such as Ghostty and kitty 0.28 or later,
+  also over SSH, and in colored blocks in other terminals and inside tmux,
   screen or Zellij. Clicking it opens it in the system's image viewer. Images
   the code viewed show when expanded.
 - `ctrl+o` expands long output, `ctrl+d` quits.

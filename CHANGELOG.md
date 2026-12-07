@@ -7,6 +7,26 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- smol asks the terminal whether it shows kitty's Unicode placeholders, which
+  sharp images are drawn with, instead of going by `TERM`: by the graphics
+  protocol's feature query where the terminal knows it, as kitty 0.50 does, and
+  otherwise by the name it gives, kitty 0.28 or later or Ghostty. kitty before
+  0.28, which Debian 12 and Ubuntu 22.04 ship, gets colored blocks where it
+  showed the placeholders as characters, and kitty and Ghostty draw sharp images
+  under any `TERM`, as after `sudo` or with `TERM=xterm-256color` set for SSH.
+  Each question goes only to a terminal that answered the one before in time:
+  first one every terminal answers, then its name, then the graphics, as
+  Terminal.app prints the questions it doesn't know, and never the graphics to
+  tmux, as reached over SSH, which takes them for the pane's title. That takes
+  one to three round trips to the terminal before the TUI starts, and a terminal
+  that answers nothing at all delays the start by 2 seconds, during which Ctrl+C
+  now quits. Windows still goes by `TERM`.
+- Ctrl+V reads the clipboard through the terminal only where the terminal gave
+  its name at the start, so Terminal.app over SSH no longer prints a `p` on
+  every paste.
+
 ## 0.15.2 - 2026-12-04
 
 - Ctrl+O, resizing the window and resuming a session lay out the entries on

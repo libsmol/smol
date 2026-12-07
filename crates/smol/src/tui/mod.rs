@@ -34,6 +34,8 @@ mod screen;
 mod select;
 mod theme;
 mod transcript;
+#[cfg(unix)]
+mod tty;
 mod ui;
 pub(crate) mod web;
 
