@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.15.3 - 2026-12-07
 
 - smol asks the terminal whether it shows kitty's Unicode placeholders, which
   sharp images are drawn with, instead of going by `TERM`: by the graphics
