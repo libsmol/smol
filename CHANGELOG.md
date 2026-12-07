@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.16.0 - 2026-12-07
 
 - smol draws in Alucard, Dracula's light theme, where the terminal's background
   is light, which it asks the terminal for along with its name, also inside
