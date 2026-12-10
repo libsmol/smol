@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.17.0 - 2026-12-10
 
 - `:goal <condition>` keeps the model working past its answers until a review
   finds the condition met. After each answer a fresh request to the same model
