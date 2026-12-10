@@ -1,6 +1,6 @@
 use crate::chat::{image_placeholder, mention, resolved, typing_mention, Output, Session};
 use crate::client::{mcp_line, mcp_state, Selector};
-use crate::conversation::{Entry, Outcome, Said, ShellEnd};
+use crate::conversation::{Entry, Outcome, Said, ShellEnd, GOAL_COMMAND};
 use crate::tui::desktop::Desktop;
 use crate::tui::draft::Draft;
 use crate::tui::picture::{self, Source};
@@ -17,7 +17,7 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Position, Rect};
 use ratatui::widgets::ListState;
 use ratatui_textarea::{CursorMove, DataCursor, TextArea};
-use reaper::wire::McpState;
+use reaper::wire::{GoalState, McpState};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::mem;
@@ -158,6 +158,8 @@ enum Command {
     Model(String),
     Effort(String),
     Mcp(bool, String),
+    Goal(String),
+    DropGoal,
     Shell(String),
     Quit,
     Invalid(String),
@@ -191,6 +193,7 @@ impl Command {
 
         // An argument is picked from the list the bare command opens
         let parsed = match (&spec.bare, arg.trim()) {
+            (Self::Goal(_), "") => None,
             (bare, "") => Some(bare.clone()),
             (Self::List(List::Sessions), id) => Some(Self::Resume(id.to_owned())),
             (Self::List(List::Models), model) => Some(Self::Model(model.to_owned())),
@@ -202,6 +205,8 @@ impl Command {
                 }
                 _ => None,
             },
+            (Self::Goal(_), "clear") => Some(Self::DropGoal),
+            (Self::Goal(_), condition) => Some(Self::Goal(condition.to_owned())),
             _ => None,
         };
         if parsed.is_some() {
@@ -232,7 +237,7 @@ impl Spec {
     }
 }
 
-static COMMANDS: [Spec; 6] = [
+static COMMANDS: [Spec; 7] = [
     Spec {
         name: ":new",
         args: "",
@@ -262,6 +267,12 @@ static COMMANDS: [Spec; 6] = [
         args: " <on|off> <server>",
         summary: "turn an MCP server on (again) or off",
         bare: Command::List(List::Servers),
+    },
+    Spec {
+        name: GOAL_COMMAND,
+        args: " <condition|clear>",
+        summary: "keep working until a review finds the condition met",
+        bare: Command::Goal(String::new()),
     },
     Spec {
         name: ":quit",
@@ -407,6 +418,14 @@ impl App {
             Command::Mcp(on, name) => {
                 let switched = self.session.set_mcp(*on, name);
                 switched.map(|status| mcp_line(&status))
+            }
+            Command::Goal(condition) => {
+                self.viewport.back = 0;
+                return self.session.set_goal(condition);
+            }
+            Command::DropGoal => {
+                let dropped = self.session.drop_goal();
+                dropped.map(|()| "goal: dropped".to_owned())
             }
             Command::Shell(command) => {
                 self.viewport.back = 0;
@@ -752,8 +771,12 @@ impl App {
             }
         }
 
+        // A goal waiting for programs goes on once they end, so its turn's end is no news yet
+        let goal = self.session.goal.as_ref();
+        let waiting = goal.is_some_and(|goal| goal.state == GoalState::Waiting);
         // Worded before the queue runs, which may open another session
         let said = match &ended {
+            Some(Outcome::Answered) if waiting => None,
             Some(Outcome::Answered) => {
                 // A command may hold secrets, which notification centers keep
                 let first = match self.session.conversation.said() {
@@ -950,9 +973,9 @@ impl App {
         let Some(list) = listing else {
             for spec in hints(line) {
                 // A trailing space makes Enter fill without submitting,
-                // and only commands that open a list get one
+                // and only commands that take an argument get one
                 let completion = match spec.bare {
-                    Command::List(_) => spec.prefix(),
+                    Command::List(_) | Command::Goal(_) => spec.prefix(),
                     _ => spec.name.to_owned(),
                 };
                 let label = spec.usage();

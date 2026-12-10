@@ -5,6 +5,7 @@ use reaper::wire::Program;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Not;
+use std::ptr;
 
 pub(crate) const MAX_OBSERVATION_CHARS: usize = 16_384;
 /// Errs toward overestimating
@@ -169,6 +170,9 @@ pub(crate) struct TaskStep {
     pub(crate) text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) files: Vec<Attachment>,
+    /// Set by a prompt marked as the goal, which makes the text the condition reviews check
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub(crate) goal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -269,6 +273,23 @@ pub(crate) struct SummaryStep {
     pub(crate) used: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Verdict {
+    Met,
+    NotMet,
+    Blocked,
+}
+
+/// A review of the open goal after an answer
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ReviewStep {
+    pub(crate) verdict: Verdict,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) reason: String,
+    pub(crate) usage: Usage,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum MemoryStep {
@@ -279,6 +300,9 @@ pub(crate) enum MemoryStep {
     Shell(ShellStep),
     Restarted,
     Done(DoneStep),
+    Review(ReviewStep),
+    /// The user dropped the goal, or set another while it was open
+    Dropped,
 }
 
 impl MemoryStep {
@@ -312,6 +336,13 @@ impl MemoryStep {
                 let text = prompt::done(done);
                 return vec![ChatMessage::user(text)];
             }
+            MemoryStep::Review(review) => {
+                let Some(text) = prompt::reviewed(review) else {
+                    return Vec::new();
+                };
+                return vec![ChatMessage::user(text)];
+            }
+            MemoryStep::Dropped => return vec![ChatMessage::user(prompt::DROPPED)],
             MemoryStep::Action(step) => step,
             MemoryStep::Summary(_) => return Vec::new(),
         };
@@ -410,7 +441,9 @@ impl AgentMemory {
                     | MemoryStep::Summary(_)
                     | MemoryStep::Shell(_)
                     | MemoryStep::Restarted
-                    | MemoryStep::Done(_) => {}
+                    | MemoryStep::Done(_)
+                    | MemoryStep::Review(_)
+                    | MemoryStep::Dropped => {}
                 }
             }
             visible.summary = Some(summary);
@@ -454,11 +487,18 @@ impl AgentMemory {
         let mut messages = vec![message];
 
         if let Some(summary) = visible.summary {
+            // An open goal stays at work across turns, so it comes back once its task is summarized
+            let goal = self.goal().filter(Goal::open).map(|goal| goal.task);
+            let goal = goal.filter(|task| visible.find(task).is_none());
+            let goal = goal.map(|task| task.text.as_str());
+
             // A turn opened since leaves no summarized task or update at work
             let moved_on = visible.steps.iter().any(|step| step.starts_turn());
             let mut current = Vec::new();
             if !moved_on {
-                let task = visible.task.map(|task| task.text.as_str());
+                // A goal comes back as the goal instead
+                let task = visible.task.filter(|task| !task.goal);
+                let task = task.map(|task| task.text.as_str());
                 let task = task.filter(|text| !text.is_empty());
 
                 // Updates aren't refused when oversized like tasks are,
@@ -482,7 +522,7 @@ impl AgentMemory {
                 current.extend(worded);
             }
 
-            let text = prompt::summarized(summary, &current);
+            let text = prompt::summarized(summary, goal, &current);
             messages.push(ChatMessage::user(text));
         }
 
@@ -529,7 +569,9 @@ impl AgentMemory {
                 | MemoryStep::Update(_)
                 | MemoryStep::Shell(_)
                 | MemoryStep::Restarted
-                | MemoryStep::Done(_) => None,
+                | MemoryStep::Done(_)
+                | MemoryStep::Review(_)
+                | MemoryStep::Dropped => None,
                 MemoryStep::Action(action) => {
                     let (text, calls) = action.seen();
                     let shown = !text.is_empty() || !calls.is_empty();
@@ -583,6 +625,34 @@ impl AgentMemory {
         }
         false
     }
+
+    /// The goal set last, unless the user dropped it
+    pub(crate) fn goal(&self) -> Option<Goal<'_>> {
+        let mut review = None;
+        for step in self.steps.iter().rev() {
+            match step {
+                MemoryStep::Dropped => return None,
+                MemoryStep::Review(found) => {
+                    review.get_or_insert(found);
+                }
+                MemoryStep::Task(task) if task.goal => return Some(Goal { task, review }),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+pub(crate) struct Goal<'a> {
+    pub(crate) task: &'a TaskStep,
+    pub(crate) review: Option<&'a ReviewStep>,
+}
+
+impl Goal<'_> {
+    pub(crate) fn open(&self) -> bool {
+        self.review
+            .is_none_or(|review| review.verdict != Verdict::Met)
+    }
 }
 
 pub(crate) struct Visible<'a> {
@@ -592,6 +662,17 @@ pub(crate) struct Visible<'a> {
     /// What arrived during that turn that was summarized too
     updates: Vec<&'a str>,
     pub(crate) steps: Vec<&'a MemoryStep>,
+}
+
+impl Visible<'_> {
+    /// The index of the step of `task`, which must come from the same memory, unless summarized
+    pub(crate) fn find(&self, task: &TaskStep) -> Option<usize> {
+        let same = |step: &&MemoryStep| match step {
+            MemoryStep::Task(found) => ptr::eq(found, task),
+            _ => false,
+        };
+        self.steps.iter().position(same)
+    }
 }
 
 /// Reasoning goes back as `reasoning_content` or sealed items, counted by its text,
@@ -670,6 +751,7 @@ pub(crate) mod tests {
         TaskStep {
             text: text.to_owned(),
             files: Vec::new(),
+            goal: false,
         }
     }
 
@@ -743,7 +825,8 @@ pub(crate) mod tests {
             MemoryStep::Summary(summary.clone()),
         ];
         let sent = AgentMemory { steps: working }.conversation("", &all, None);
-        let retold = prompt::summarized(&summary, &["Count the cafés", "Count the naïve ones too"]);
+        let current = ["Count the cafés", "Count the naïve ones too"];
+        let retold = prompt::summarized(&summary, None, &current);
         assert_eq!(content(&sent[1]), retold);
 
         let idle = DoneStep {
@@ -766,9 +849,69 @@ pub(crate) mod tests {
             };
             steps.push(MemoryStep::Summary(summary.clone()));
             let sent = AgentMemory { steps }.conversation("", &all, None);
-            let retold = prompt::summarized(&summary, &current);
+            let retold = prompt::summarized(&summary, None, &current);
             assert_eq!(content(&sent[1]), retold, "{kept}");
         }
+    }
+
+    /// An open goal comes back after a summary through the turns that follow it, as the goal and
+    /// not as the task at work, and neither a met goal nor one still in the conversation does
+    #[test]
+    fn goal_retold() {
+        let condition = "Make the café tests pass";
+        let goal = TaskStep {
+            goal: true,
+            ..asked(condition)
+        };
+        let met = ReviewStep {
+            verdict: Verdict::Met,
+            reason: String::new(),
+            usage: Usage::default(),
+        };
+        let summary = SummaryStep {
+            summary: "Fixed two café tests".to_owned(),
+            kept: 1,
+            ..SummaryStep::default()
+        };
+        let all = |_| true;
+        let retold = |steps: Vec<MemoryStep>| {
+            let sent = AgentMemory { steps }.conversation("", &all, None);
+            content(&sent[1])
+        };
+
+        let open = vec![
+            MemoryStep::Task(goal.clone()),
+            MemoryStep::Action(Box::new(coded("print(2)", Some("2".to_owned())))),
+            MemoryStep::Task(asked("Skip the naïve test")),
+            MemoryStep::Action(Box::new(coded("print(1)", Some("1".to_owned())))),
+            MemoryStep::Summary(summary.clone()),
+        ];
+        let saved = serde_json::to_value(&open).expect("serialize");
+        assert_eq!(saved[0]["goal"], true, "{saved}");
+        assert!(saved[2].get("goal").is_none(), "{saved}");
+        let expected = prompt::summarized(&summary, Some(condition), &["Skip the naïve test"]);
+        assert_eq!(retold(open), expected);
+
+        let reached = vec![
+            MemoryStep::Task(goal.clone()),
+            MemoryStep::Action(Box::new(replied("All pass"))),
+            MemoryStep::Review(met),
+            MemoryStep::Summary(summary.clone()),
+        ];
+        let expected = prompt::summarized(&summary, None, &[]);
+        assert_eq!(retold(reached), expected);
+
+        let kept = SummaryStep {
+            kept: 2,
+            ..summary.clone()
+        };
+        let shown = vec![
+            MemoryStep::Task(goal),
+            MemoryStep::Action(Box::new(replied("Two pass"))),
+            MemoryStep::Summary(kept.clone()),
+        ];
+        let expected = prompt::summarized(&kept, None, &[]);
+        assert_eq!(retold(shown), expected);
     }
 
     #[test]

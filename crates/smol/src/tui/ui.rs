@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, List, ListItem, Padding, Paragraph, Wrap};
 use ratatui::Frame;
 use reaper::tilde;
-use reaper::wire::{McpState, McpStatus};
+use reaper::wire::{GoalState, McpState, McpStatus};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -170,6 +170,29 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             let name = vec![dot, name];
             let line = spread(name, vec![state], width);
             lines.push(line);
+        }
+
+        if let Some(goal) = &app.session.goal {
+            let running = app.session.running();
+            let (color, state) = match (goal.state, running) {
+                (GoalState::Met, _) => (theme::GREEN, "met"),
+                (_, true) => (theme::PURPLE, "active"),
+                (GoalState::Waiting, false) => (theme::ORANGE, "waiting"),
+                (GoalState::Open, false) => (theme::YELLOW, "paused"),
+            };
+            let section = vec![Span::styled("Goal", HEADING)];
+            let state = vec![Span::styled(state, Style::new().fg(color))];
+            let section = spread(section, state, width);
+            lines.extend([Line::default(), section]);
+
+            let condition = one_line(&goal.condition, &app.session.client.cwd);
+            let condition = clipped(&condition, width);
+            lines.push(Line::raw(condition));
+            if let Some(reason) = &goal.reason {
+                let reason = one_line(reason, &app.session.client.cwd);
+                let reason = clipped(&reason, width);
+                lines.push(Line::styled(reason, DIM));
+            }
         }
 
         let programs = &app.session.programs;

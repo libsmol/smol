@@ -171,6 +171,7 @@ impl TokenUsage {
 pub(crate) enum Purpose {
     Step,
     Summary,
+    Review,
     Title,
 }
 

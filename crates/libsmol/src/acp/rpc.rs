@@ -4,7 +4,8 @@ use agent_client_protocol_schema::v1::{
     Error as RpcError, ErrorCode, SessionNotification, SessionUpdate, CLIENT_METHOD_NAMES,
 };
 use reaper::wire::{
-    self, Addressed, McpStatus, Program, BACKGROUND, IMAGES, MCP, NOTICE, PROGRAMS, QUEUED,
+    self, Addressed, Goal, McpStatus, Program, BACKGROUND, GOAL, IMAGES, MCP, NOTICE, PROGRAMS,
+    QUEUED,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -164,6 +165,10 @@ impl SessionPeer {
     pub(crate) fn programs(&self, running: &[Program]) {
         let programs = running.to_vec();
         self.send(PROGRAMS, wire::Programs { programs });
+    }
+
+    pub(crate) fn goal(&self, goal: Option<Goal>) {
+        self.send(GOAL, wire::GoalUpdate { goal });
     }
 
     fn send(&self, method: &str, body: impl Serialize) {

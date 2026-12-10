@@ -3,13 +3,13 @@ use crate::agent::{Event, Failure};
 use crate::prompt::{self, SKIPPED, TOOL};
 use crate::steps::{
     estimate, text_bytes, AgentMemory, AgentStep, Call, CallError, DoneStep, Exit, MemoryStep,
-    ShellStep, StepError, SummaryStep, TaskStep, Usage,
+    ReviewStep, ShellStep, StepError, SummaryStep, TaskStep, Usage, Verdict,
 };
 use agent_client_protocol_schema::v1::{
     ContentBlock, ContentChunk, MessageId, Meta, ResourceLink, SessionUpdate, ToolCall,
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
 };
-use reaper::wire::{Measured, Program, BACKGROUND, ERROR, SHELL, UPDATE};
+use reaper::wire::{Goal, GoalState, Measured, Program, BACKGROUND, ERROR, GOAL, SHELL, UPDATE};
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::mem;
@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 const ESTIMATE_EVERY: Duration = Duration::from_secs(1);
 const COMPACTING: &str = "Compact context";
+const REVIEWING: &str = "Review the goal";
 const RESTARTED: &str = "python: restarted, earlier variables are gone";
 
 pub(crate) struct Translator {
@@ -27,10 +28,12 @@ pub(crate) struct Translator {
     window: u64,
     used: u64,
     calls: Vec<Opened>,
-    /// The open compaction call
-    compacting: Option<String>,
+    /// The open compaction or review call
+    thinking: Option<String>,
     /// The programs the client last heard are running
     programs: Vec<Program>,
+    /// The goal as the client last heard of it
+    goal: Option<Goal>,
     progress: Progress,
     copies: PathBuf,
 }
@@ -60,8 +63,9 @@ impl Translator {
             window: window.unwrap_or(0),
             used: 0,
             calls: Vec::new(),
-            compacting: None,
+            thinking: None,
             programs: Vec::new(),
+            goal: None,
             progress: Progress::default(),
             copies,
         }
@@ -105,7 +109,7 @@ impl Translator {
                     self.step_end(step);
                 }
                 MemoryStep::Summary(summary) => {
-                    self.compact();
+                    self.think(COMPACTING);
                     self.compact_end(Ok(summary));
                 }
                 MemoryStep::Shell(shell) => {
@@ -114,6 +118,12 @@ impl Translator {
                 }
                 MemoryStep::Restarted => self.notice(RESTARTED, None),
                 MemoryStep::Done(done) => self.ended(done),
+                MemoryStep::Review(review) => {
+                    self.think(REVIEWING);
+                    self.review_end(Ok(review));
+                }
+                // Only the goal's state shows it
+                MemoryStep::Dropped => {}
             }
         }
     }
@@ -168,8 +178,10 @@ impl Translator {
                 self.close_unrun(step, None);
                 self.withdraw();
             }
-            Event::Compact => self.compact(),
+            Event::Compact => self.think(COMPACTING),
             Event::CompactEnd(result) => self.compact_end(result),
+            Event::Review => self.think(REVIEWING),
+            Event::ReviewEnd(result) => self.review_end(result),
             Event::Ended(done) => self.ended(done),
             Event::Programs(running) => self.programs(running),
         }
@@ -180,6 +192,39 @@ impl Translator {
         if self.programs != running {
             self.programs = running.to_vec();
             self.peer.programs(running);
+        }
+    }
+
+    /// Tells the client only of a change, taking the programs it last heard of as still running
+    pub(crate) fn goal(&mut self, memory: &AgentMemory) {
+        let goal = match memory.goal() {
+            Some(goal) => {
+                // A goal a review found blocked waits for the user, who learns why
+                let reason = match memory.steps.last() {
+                    Some(MemoryStep::Review(review)) if review.verdict == Verdict::Blocked => {
+                        Some(review.reason.clone())
+                    }
+                    _ => None,
+                };
+                let waiting = reason.is_none() && !self.programs.is_empty();
+                let state = match (goal.open(), waiting) {
+                    (false, _) => GoalState::Met,
+                    (true, true) => GoalState::Waiting,
+                    (true, false) => GoalState::Open,
+                };
+                let condition = goal.task.text.clone();
+                Some(Goal {
+                    condition,
+                    state,
+                    reason,
+                })
+            }
+            None => None,
+        };
+
+        if self.goal != goal {
+            self.peer.goal(goal.clone());
+            self.goal = goal;
         }
     }
 
@@ -265,9 +310,14 @@ impl Translator {
         let id = format!("task_{}", self.tasks);
         let id = MessageId::new(id);
         let mut chunk = chunk(&asked.text).message_id(id);
+        let mut meta = Meta::new();
         if appended {
-            let flag = (UPDATE.to_owned(), json!(true));
-            let meta = Meta::from_iter([flag]);
+            meta.insert(UPDATE.to_owned(), json!(true));
+        }
+        if asked.goal {
+            meta.insert(GOAL.to_owned(), json!(true));
+        }
+        if !meta.is_empty() {
             chunk = chunk.meta(meta);
         }
         self.peer.update(SessionUpdate::UserMessageChunk(chunk));
@@ -469,23 +519,25 @@ impl Translator {
         }
     }
 
-    fn compact(&mut self) {
+    /// Opens the call that shows a compaction or a review
+    fn think(&mut self, title: &str) {
         let id = self.next_id();
-        let started = ToolCall::new(id.clone(), COMPACTING)
+        let started = ToolCall::new(id.clone(), title)
             .kind(ToolKind::Think)
             .status(ToolCallStatus::InProgress);
         self.peer.update(SessionUpdate::ToolCall(started));
-        self.compacting = Some(id);
+        self.thinking = Some(id);
     }
 
-    fn compact_end(&mut self, result: Result<&SummaryStep, &Failure>) {
+    /// Closes the call `think` opened with what came of it
+    fn thought(&mut self, result: Result<String, &Failure>) {
         let (status, text) = match result {
-            Ok(summary) => (ToolCallStatus::Completed, summary.summary.clone()),
-            // The step that follows reports the interrupt
+            Ok(text) => (ToolCallStatus::Completed, text),
+            // The step that follows or the turn's end reports the interrupt
             Err(Failure::Interrupted) => (ToolCallStatus::Failed, String::new()),
             Err(error) => (ToolCallStatus::Failed, error.to_string()),
         };
-        if let Some(id) = self.compacting.take() {
+        if let Some(id) = self.thinking.take() {
             let mut content = Vec::new();
             if !text.is_empty() {
                 let text = ToolCallContent::from(text);
@@ -495,9 +547,21 @@ impl Translator {
             let update = ToolCallUpdate::new(id, fields);
             self.peer.update(SessionUpdate::ToolCallUpdate(update));
         }
+    }
 
+    fn compact_end(&mut self, result: Result<&SummaryStep, &Failure>) {
+        let shown = result.map(|summary| summary.summary.clone());
+        self.thought(shown);
         if let Ok(summary) = result {
             self.report_usage(&summary.usage, summary.used, false);
+        }
+    }
+
+    fn review_end(&mut self, result: Result<&ReviewStep, &Failure>) {
+        let shown = result.map(prompt::ruled);
+        self.thought(shown);
+        if let Ok(review) = result {
+            self.report_usage(&review.usage, None, false);
         }
     }
 
@@ -571,6 +635,8 @@ mod tests {
     use crate::acp::translator::*;
     use crate::agent::tests::{called, reply, scripted, Script, ScriptedModel};
     use crate::model::Finish;
+    use crate::steps::tests::asked;
+    use reaper::wire::GOAL;
     use serde_json::Value;
     use std::env;
     use tokio::sync::mpsc;
@@ -692,5 +758,78 @@ mod tests {
         let replayed = drained(&mut sent);
         assert_eq!(shown(&replayed)[1..], shown(&live));
         assert!(replayed.len() < live.len(), "{replayed:?}");
+    }
+
+    /// A goal comes back as its condition marked as the goal, and its reviews as they showed live
+    #[test]
+    fn goal_replayed() {
+        let (mut live, mut sent) = translator(1000);
+        let replies = vec![
+            Ok(reply("Counted the cafés")),
+            Ok(reply("not met\n- the naïve ones aren't counted")),
+            Ok(called("print('1 naïve café')")),
+            Ok(reply("Counted both")),
+            Ok(reply("met")),
+        ];
+        let model = ScriptedModel::new(replies);
+        let events = Box::new(move |event: Event| live.translate(event));
+        let mut agent = scripted(model, events);
+        let mut memory = AgentMemory::default();
+        agent.pursue(&mut memory, "Count the cafés").expect("run");
+        let live = drained(&mut sent);
+
+        let (mut replaying, mut sent) = translator(1000);
+        replaying.replay(&memory);
+        let replayed = drained(&mut sent);
+        let set = &replayed[0]["params"]["update"];
+        assert_eq!(set["content"]["text"], "Count the cafés", "{set}");
+        assert_eq!(set["_meta"][GOAL], true, "{set}");
+        let replayed = shown(&replayed);
+        assert_eq!(replayed[1..], shown(&live));
+    }
+
+    /// An open goal waits for the programs still running,
+    /// unless a review found it blocked, which has it wait for the user
+    #[test]
+    fn goal_states() {
+        let (mut translator, mut sent) = translator(1000);
+        let condition = "Make the café tests pass";
+        let goal = TaskStep {
+            goal: true,
+            ..asked(condition)
+        };
+        let blocked = ReviewStep {
+            verdict: Verdict::Blocked,
+            reason: "needs the café key".to_owned(),
+            usage: Usage::default(),
+        };
+        let server = Program {
+            pid: 1,
+            command: "python serve.py".to_owned(),
+        };
+
+        let mut memory = AgentMemory {
+            steps: vec![MemoryStep::Task(goal)],
+        };
+        translator.goal(&memory);
+        translator.programs(&[server]);
+        translator.goal(&memory);
+        memory.steps.push(MemoryStep::Review(blocked));
+        translator.goal(&memory);
+        memory.steps.push(MemoryStep::Dropped);
+        translator.goal(&memory);
+
+        let told: Vec<Value> = drained(&mut sent)
+            .into_iter()
+            .filter(|message| message["method"] == GOAL)
+            .map(|message| message["params"]["goal"].clone())
+            .collect();
+        let expected = [
+            json!({ "condition": condition, "state": "open" }),
+            json!({ "condition": condition, "state": "waiting" }),
+            json!({ "condition": condition, "state": "open", "reason": "needs the café key" }),
+            Value::Null,
+        ];
+        assert_eq!(told, expected);
     }
 }

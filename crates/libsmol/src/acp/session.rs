@@ -46,9 +46,16 @@ pub(crate) enum Message {
 
 pub(crate) struct Prompt {
     pub(crate) id: Value,
-    /// None when the client hands the turn to the programs that ended
-    pub(crate) task: Option<Task>,
+    pub(crate) ask: Ask,
     pub(crate) turn: u64,
+}
+
+/// What a prompt asks of the session
+pub(crate) enum Ask {
+    Task(Task),
+    DropGoal,
+    /// Hands the programs that ended a turn
+    Programs,
 }
 
 pub(crate) struct Shell {
@@ -181,6 +188,7 @@ pub(crate) async fn open(opening: Opening, mut inbox: UnboundedReceiver<Message>
         let window = built.context_window();
         let mut translator = Translator::new(peer.clone(), window, copies.clone());
         translator.replay(&memory);
+        translator.goal(&memory);
 
         let project = app.store.project(&cwd);
         let venv = Venv::open(&project, &cwd).await;
@@ -306,6 +314,7 @@ impl Session {
                     let ended = self.worker.ended().await;
                     let running = self.worker.running();
                     self.keeper.translator.programs(&running);
+                    self.keeper.translator.goal(&self.memory);
                     if let Some(mut done) = ended {
                         done.idle = true;
                         self.keeper.translator.ended(&done);
@@ -351,21 +360,35 @@ impl Session {
     }
 
     async fn prompt(&mut self, prompt: Prompt) {
-        // A turn the user's next task started may already have taken up the programs that ended
-        let last = self.memory.steps.last();
-        let pending = matches!(last, Some(MemoryStep::Done(done)) if done.idle);
-        if prompt.task.is_none() && !pending {
-            return finish(&self.keeper.app.peer, &prompt.id, StopReason::EndTurn);
-        }
+        let task = match prompt.ask {
+            Ask::Task(task) => Some(task),
+            Ask::DropGoal => {
+                if self.memory.goal().is_some() {
+                    self.memory.steps.push(MemoryStep::Dropped);
+                    self.keeper.save(&self.memory);
+                    info!("goal: dropped");
+                }
+                return finish(&self.keeper.app.peer, &prompt.id, StopReason::EndTurn);
+            }
+            Ask::Programs => {
+                // A turn the user's next task started may already have taken up the programs that ended
+                let last = self.memory.steps.last();
+                let pending = matches!(last, Some(MemoryStep::Done(done)) if done.idle);
+                if !pending {
+                    return finish(&self.keeper.app.peer, &prompt.id, StopReason::EndTurn);
+                }
+                None
+            }
+        };
 
         // One the user interrupted before it started is still recorded and ends as interrupted
         self.agent.interrupt.begin(prompt.turn);
 
         // A session with no task yet gets its title from the model without waiting for it
         let untitled = self.keeper.meta.model_title.is_empty();
-        let asked = prompt.task.as_ref().map(|task| task.text.as_str());
+        let asked = task.as_ref().map(|task| task.text.as_str());
         let asked = asked.unwrap_or_default();
-        let mentions = prompt.task.as_ref().map(|task| task.mentions.as_slice());
+        let mentions = task.as_ref().map(|task| task.mentions.as_slice());
         let mentions = mentions.unwrap_or_default();
         let cwd = &self.worker.workplace().cwd;
         let named = mentions.iter().filter_map(|mention| mention.name(cwd));
@@ -392,11 +415,13 @@ impl Session {
         let memory = &mut self.memory;
         let running = self
             .agent
-            .run(worker, &servers, memory, prompt.task, &mut self.keeper);
+            .run(worker, &servers, memory, task, &mut self.keeper);
         let answer = running.await;
         // A turn that ends interrupted or failed never told the client what still runs
         let programs = self.worker.running();
         self.keeper.translator.programs(&programs);
+        // Before the reply, which the client takes as the turn's end
+        self.keeper.translator.goal(&self.memory);
 
         // A refused task stays out of the record and so must the title made from it
         let refused = matches!(answer, Err(Error::Refused(_)));
@@ -556,6 +581,7 @@ impl Keeper {
         if stored.is_ok() {
             update_session(&self.peer, &self.meta);
         }
+        self.translator.goal(memory);
     }
 
     fn retitle(&mut self, title: String, memory: &AgentMemory) {
@@ -678,6 +704,7 @@ mod tests {
     use crate::tests::temp_dir;
     use crate::utils::block_on;
     use crate::Error;
+    use reaper::wire::GOAL;
     use serde_json::{json, Value};
     use std::fs;
     use std::io::{self, BufRead, BufReader, Read, Write};
@@ -1036,6 +1063,43 @@ mod tests {
         assert_eq!(asked.len(), 3, "{asked:?}");
         let done = format!("[{}]\npid ", prompt::PROGRAM_DONE);
         assert!(asked[2].starts_with(&done), "{asked:?}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A prompt marked as the goal sets it, an empty one drops it or does nothing without one,
+    /// and the client hears of each change
+    #[test]
+    fn goal_marked() {
+        let dir = temp_dir("goal");
+        let api = model_server(|body| {
+            let system = system_prompt(body);
+            if system == titler() {
+                return Ok("Café tests".to_owned());
+            }
+            if system == prompt::reviewer() {
+                return Ok("met".to_owned());
+            }
+            Ok("All café tests pass".to_owned())
+        });
+        let running = async {
+            let mut connection = Connection::open(&dir, &api, "");
+            let session = connection.new_session().await;
+            let marked = |prompt: Value| json!({"sessionId": session, "prompt": prompt, "_meta": {GOAL: true}});
+            let set = marked(json!([{"type": "text", "text": "Make the café tests pass"}]));
+            let dropping = marked(json!([]));
+            let unset = connection.request("session/prompt", dropping.clone()).await;
+            connection.request("session/prompt", set).await;
+            let dropped = connection.request("session/prompt", dropping).await;
+            (connection.close().await, unset, dropped)
+        };
+        let (seen, unset, dropped) = block_on(running);
+
+        assert_eq!(unset["result"]["stopReason"], "end_turn", "{unset}");
+        assert_eq!(dropped["result"]["stopReason"], "end_turn", "{dropped}");
+        let announced = |message: &&Value| message["method"] == GOAL;
+        let state = |message: &Value| message["params"]["goal"]["state"].clone();
+        let states: Vec<Value> = seen.iter().filter(announced).map(state).collect();
+        assert_eq!(states, [json!("open"), json!("met"), Value::Null]);
         fs::remove_dir_all(&dir).ok();
     }
 }

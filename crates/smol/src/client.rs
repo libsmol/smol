@@ -11,8 +11,8 @@ use agent_client_protocol_schema::v1::{
 use agent_client_protocol_schema::ProtocolVersion;
 use anyhow::{anyhow, bail, Result};
 use reaper::wire::{
-    Addressed, McpState, McpStatus, Notice, Program, Programs, Queued, Servers, Shell, BACKGROUND,
-    IMAGES, MCP, NOTICE, PROGRAMS, QUEUED, SHELL,
+    Addressed, Goal, GoalUpdate, McpState, McpStatus, Notice, Program, Programs, Queued, Servers,
+    Shell, BACKGROUND, GOAL, IMAGES, MCP, NOTICE, PROGRAMS, QUEUED, SHELL,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,7 @@ pub(crate) enum Event {
     Background,
     /// The programs the code left running that still run
     Programs(Vec<Program>),
+    Goal(Option<Goal>),
 }
 
 /// The line that tells the user of a server's state
@@ -423,6 +424,11 @@ impl Client {
                         Err(_) => continue,
                     },
 
+                    (None, Some(GOAL)) => match GoalUpdate::deserialize(params) {
+                        Ok(update) => Event::Goal(update.goal),
+                        Err(_) => continue,
+                    },
+
                     _ => continue,
                 };
                 let incoming = Incoming::Session(session, event);
@@ -580,6 +586,16 @@ impl Client {
     pub(crate) fn prompt(&self, session: &str, blocks: Vec<ContentBlock>) {
         let session = session.to_owned();
         let request = PromptRequest::new(session, blocks);
+        let method = AGENT_METHOD_NAMES.session_prompt;
+        self.start_turn(method, request);
+    }
+
+    /// Sets the goal to `blocks`, or drops it when there are none
+    pub(crate) fn goal(&self, session: &str, blocks: Vec<ContentBlock>) {
+        let session = session.to_owned();
+        let marked = (GOAL.to_owned(), json!(true));
+        let meta = Meta::from_iter([marked]);
+        let request = PromptRequest::new(session, blocks).meta(meta);
         let method = AGENT_METHOD_NAMES.session_prompt;
         self.start_turn(method, request);
     }

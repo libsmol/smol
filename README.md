@@ -174,6 +174,18 @@ Run `smol` in the directory you want to work in, then type a task.
   session: on Linux and macOS they get SIGTERM, and SIGKILL a second later if
   they are still running. A program run with `sudo` gets the SIGTERM only
   through sudo, and one that ignores it keeps running as root.
+- `:goal <condition>` keeps the model working past its answers until the
+  condition is met. After each answer a fresh request to the same model reviews
+  the conversation against the condition: met ends the turn, not met sends the
+  model on with what is missing, and blocked, for a goal that needs something
+  only you can give, can't be met or stays stuck, stops and waits for you. An
+  answer with nothing new since the last review ends the turn unreviewed, and
+  programs the code left running that still run then hand the goal a turn once
+  they end. Any message you send continues the goal, `Esc` pauses it and
+  `:goal clear` drops it. The sidebar shows the goal, its state and why it is
+  blocked. The review sees only the conversation, so a condition that names its
+  proof, such as "`pytest -q` exits 0 and nothing in tests/ changes", is judged
+  more reliably; it can't tell that a test was edited to pass.
 - Paths written as `@path` are attached to the message.
 - `ctrl+v` (`alt+v` on Windows, where the terminal keeps `ctrl+v`) pastes the
   image on the clipboard into the message as `[image #1]`, and the model gets
@@ -197,6 +209,7 @@ Run `smol` in the directory you want to work in, then type a task.
 | `:model <name>` | Switch the model. `:model` lists them. |
 | `:effort <level>` | Switch the reasoning effort among the model's `efforts`. `:effort` lists them. |
 | `:mcp <on\|off> <server>` | Turn an MCP server on (again) or off. `:mcp` lists them. |
+| `:goal <condition>` | Keep working until a review finds the condition met. `:goal clear` drops the goal. |
 | `:quit` | Quit. |
 
 `smol "<task>"` starts with a task, `smol --resume latest` resumes the last

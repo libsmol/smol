@@ -5,8 +5,8 @@ use crate::model::{
 };
 use crate::prompt;
 use crate::steps::{
-    bytes, estimate, AgentMemory, AgentStep, Call, Content, DoneStep, MemoryStep, StepError,
-    SummaryStep, TaskStep, Usage,
+    bytes, estimate, AgentMemory, AgentStep, Call, Content, DoneStep, MemoryStep, ReviewStep,
+    StepError, SummaryStep, TaskStep, Usage, Verdict,
 };
 use crate::tools::attach::{attach, Mention};
 use crate::utils::Interrupt;
@@ -26,6 +26,7 @@ use tokio::{task, time};
 use tracing::{info, warn};
 
 mod compact;
+mod goal;
 mod step;
 
 const MAX_TITLING_CHARS: usize = 2000;
@@ -61,6 +62,8 @@ pub(crate) enum Event<'a> {
     StepFailed(&'a AgentStep),
     Compact,
     CompactEnd(Result<&'a SummaryStep, &'a Failure>),
+    Review,
+    ReviewEnd(Result<&'a ReviewStep, &'a Failure>),
     /// Programs the code left running that ended within the turn
     Ended(&'a DoneStep),
     /// The programs the code left running that still run
@@ -100,6 +103,8 @@ fn step_counts(step: &AgentStep) -> String {
 pub(crate) struct Task {
     pub(crate) text: String,
     pub(crate) mentions: Vec<Mention>,
+    /// Sets the text as the condition of a goal
+    pub(crate) goal: bool,
 }
 
 pub(crate) struct Agent {
@@ -190,6 +195,14 @@ impl Turn<'_> {
                 discard(&old, copies);
             }
 
+            // A new goal replaces the one still open
+            if task.goal {
+                let open = self.memory.goal().is_some_and(|goal| goal.open());
+                if open {
+                    self.memory.steps.push(MemoryStep::Dropped);
+                }
+                info!("goal: set");
+            }
             self.memory.steps.push(MemoryStep::Task(task));
             self.sink.saved(self.memory);
         }
@@ -231,8 +244,10 @@ impl Turn<'_> {
             if self.agent.interrupt.triggered() {
                 return Ok(None);
             }
-            // Programs that end after an answer go to the session, which takes them up between turns
-            if answer.is_some() {
+            // Programs that end after an answer go to the session, which takes them up between turns,
+            // while an open goal keeps the turn going past answers
+            let pursued = self.memory.goal().is_some_and(|goal| goal.open());
+            if answer.is_some() && !pursued {
                 return Ok(answer);
             }
 
@@ -251,6 +266,18 @@ impl Turn<'_> {
             }
             if received {
                 self.sink.saved(self.memory);
+            }
+
+            // What came in goes to the model before the goal is reviewed
+            if answer.is_none() || received {
+                continue;
+            }
+            let verdict = self.review().await?;
+            if self.agent.interrupt.triggered() {
+                return Ok(None);
+            }
+            if verdict != Some(Verdict::NotMet) {
+                return Ok(answer);
             }
         }
     }
@@ -283,6 +310,7 @@ async fn attached(task: Task, workplace: &Workplace) -> TaskStep {
     TaskStep {
         text: task.text,
         files,
+        goal: task.goal,
     }
 }
 
@@ -477,8 +505,8 @@ pub(crate) mod tests {
         ChatMessage, Finish, Finished, Generating, MediaKind, Model, ModelError, Purpose, Sealed,
         StreamDelta, TokenUsage, Unread,
     };
-    use crate::prompt::RESTARTED;
-    use crate::steps::{AgentMemory, MemoryStep};
+    use crate::prompt::{self, RESTARTED};
+    use crate::steps::{AgentMemory, DoneStep, MemoryStep};
     use crate::tests::{content, temp_dir, Temp};
     use crate::tools::attach::tests::mentioned;
     use crate::utils::{block_on, Interrupt};
@@ -663,6 +691,23 @@ pub(crate) mod tests {
             self.turn_attached(memory, task, &[])
         }
 
+        /// Runs a turn that sets `condition` as the goal
+        pub(crate) fn pursue(
+            &mut self,
+            memory: &mut AgentMemory,
+            condition: &str,
+        ) -> Result<Option<String>> {
+            let task = Task {
+                text: condition.to_owned(),
+                mentions: Vec::new(),
+                goal: true,
+            };
+            let task = Some(task);
+            let probe = &mut self.probe;
+            let running = self.agent.run(&mut self.worker, &[], memory, task, probe);
+            block_on(running)
+        }
+
         pub(crate) fn turn_attached(
             &mut self,
             memory: &mut AgentMemory,
@@ -673,6 +718,7 @@ pub(crate) mod tests {
             let task = Task {
                 text: task.to_owned(),
                 mentions,
+                goal: false,
             };
             let task = Some(task);
             let probe = &mut self.probe;
@@ -787,6 +833,7 @@ pub(crate) mod tests {
         let update = Task {
             text: "Also count the naïve ones".to_owned(),
             mentions: Vec::new(),
+            goal: false,
         };
         run.agent.probe.queued.push(update);
 
@@ -807,5 +854,196 @@ pub(crate) mod tests {
             "Also count the naïve ones",
         ];
         assert_eq!(second, expected);
+    }
+
+    /// Each step as a word, and a review as its ruling
+    fn kinds(memory: &AgentMemory) -> Vec<&'static str> {
+        let mut kinds = Vec::new();
+        for step in &memory.steps {
+            let kind = match step {
+                MemoryStep::Task(task) if task.goal => "goal",
+                MemoryStep::Task(_) => "task",
+                MemoryStep::Action(action) if action.calls.is_empty() => "answer",
+                MemoryStep::Action(_) => "code",
+                MemoryStep::Review(review) => prompt::ruling(review.verdict),
+                MemoryStep::Done(_) => "done",
+                MemoryStep::Dropped => "dropped",
+                _ => "other",
+            };
+            kinds.push(kind);
+        }
+        kinds
+    }
+
+    /// An answer while a goal is open goes to a review in a fresh request,
+    /// and one that finds the goal met ends the turn
+    #[test]
+    fn goal_met() {
+        let replies = vec![
+            Ok(called("print('2 cafés')")),
+            Ok(reply("Both counted")),
+            Ok(reply("met")),
+        ];
+        let mut run = recorded(replies, None, Box::new(|_| {}));
+        let mut memory = AgentMemory::default();
+        let answer = run
+            .agent
+            .pursue(&mut memory, "Count the cafés")
+            .expect("run");
+        assert_eq!(answer.as_deref(), Some("Both counted"));
+        assert_eq!(kinds(&memory), ["goal", "code", "answer", "met"]);
+
+        let requests = run.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        let steps: Vec<&MemoryStep> = memory.steps[..3].iter().collect();
+        let transcript = prompt::transcript(&steps, usize::MAX);
+        let asked = prompt::review(None, &transcript);
+        let sent: Vec<String> = requests[2].iter().map(content).collect();
+        assert_eq!(sent, [prompt::reviewer(), asked]);
+    }
+
+    /// A review that finds the goal not met hands its reason to the model, which keeps working
+    #[test]
+    fn goal_continues() {
+        let replies = vec![
+            Ok(reply("Counted the cafés")),
+            Ok(reply("not met\n- the naïve ones aren't counted")),
+            Ok(called("print('1 naïve café')")),
+            Ok(reply("Counted both")),
+            Ok(reply("met")),
+        ];
+        let mut run = recorded(replies, None, Box::new(|_| {}));
+        let mut memory = AgentMemory::default();
+        let answer = run
+            .agent
+            .pursue(&mut memory, "Count the cafés")
+            .expect("run");
+        assert_eq!(answer.as_deref(), Some("Counted both"));
+        let expected = ["goal", "answer", "not met", "code", "answer", "met"];
+        assert_eq!(kinds(&memory), expected);
+
+        let MemoryStep::Review(review) = &memory.steps[2] else {
+            panic!("{:?}", memory.steps);
+        };
+        let told = prompt::reviewed(review).expect("told");
+        let requests = run.requests.lock().expect("requests");
+        let last = requests[2].last().expect("message");
+        assert_eq!(content(last), told);
+    }
+
+    /// An answer with nothing new since the last review ends the turn without another review
+    #[test]
+    fn idle_pauses() {
+        let replies = vec![
+            Ok(reply("Counted the cafés")),
+            Ok(reply("not met\n- show the count")),
+            Ok(reply("I need the café list")),
+        ];
+        let mut run = recorded(replies, None, Box::new(|_| {}));
+        let mut memory = AgentMemory::default();
+        let answer = run
+            .agent
+            .pursue(&mut memory, "Count the cafés")
+            .expect("run");
+        assert_eq!(answer.as_deref(), Some("I need the café list"));
+        assert_eq!(kinds(&memory), ["goal", "answer", "not met", "answer"]);
+
+        let requests = run.requests.lock().expect("requests");
+        assert_eq!(requests.len(), 3, "{requests:?}");
+    }
+
+    /// A blocked goal waits for the user, whose next message takes it up again
+    #[test]
+    fn goal_blocked() {
+        let replies = vec![
+            Ok(reply("Which café?")),
+            Ok(reply("blocked\nwhich café is meant")),
+            Ok(reply("Café Zoë has 3 tables")),
+            Ok(reply("met")),
+        ];
+        let mut run = recorded(replies, None, Box::new(|_| {}));
+        let mut memory = AgentMemory::default();
+        let condition = "Count the tables of the café";
+        let answer = run.agent.pursue(&mut memory, condition).expect("run");
+        assert_eq!(answer.as_deref(), Some("Which café?"));
+        assert_eq!(kinds(&memory), ["goal", "answer", "blocked"]);
+
+        let answer = run.agent.turn(&mut memory, "Café Zoë").expect("run");
+        assert_eq!(answer.as_deref(), Some("Café Zoë has 3 tables"));
+        let expected = ["goal", "answer", "blocked", "task", "answer", "met"];
+        assert_eq!(kinds(&memory), expected);
+    }
+
+    /// A goal set while another is open drops it, which the model hears before the new goal
+    #[test]
+    fn goal_replaced() {
+        let replies = vec![
+            Ok(reply("Which café?")),
+            Ok(reply("blocked\nwhich café is meant")),
+            Ok(reply("Café Zoë has 12 chairs")),
+            Ok(reply("met")),
+        ];
+        let mut run = recorded(replies, None, Box::new(|_| {}));
+        let mut memory = AgentMemory::default();
+        run.agent
+            .pursue(&mut memory, "Count the tables")
+            .expect("run");
+        let condition = "Count the chairs of Café Zoë";
+        run.agent.pursue(&mut memory, condition).expect("run");
+        let expected = [
+            "goal", "answer", "blocked", "dropped", "goal", "answer", "met",
+        ];
+        assert_eq!(kinds(&memory), expected);
+
+        let MemoryStep::Task(goal) = &memory.steps[4] else {
+            panic!("{:?}", memory.steps);
+        };
+        let parts = prompt::task(goal, &|_| true);
+        let requests = run.requests.lock().expect("requests");
+        let sent = &requests[2];
+        assert_eq!(content(&sent[sent.len() - 2]), prompt::DROPPED);
+        assert_eq!(sent[sent.len() - 1], ChatMessage::User(parts));
+    }
+
+    /// A goal whose turn ends while programs the code left running still run
+    /// goes on in the turn that takes them up once they end
+    #[test]
+    fn goal_waits() {
+        let code = "import subprocess, sys\n\
+            timer = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])";
+        let replies = vec![
+            Ok(called(code)),
+            Ok(reply("The café timer runs")),
+            Ok(reply("not met\n- the timer hasn't rung")),
+            Ok(reply("Waiting for the café timer")),
+            Ok(reply("The café timer rang")),
+            Ok(reply("met")),
+        ];
+        let mut run = recorded(replies, None, Box::new(|_| {}));
+        let mut memory = AgentMemory::default();
+        let answer = run
+            .agent
+            .pursue(&mut memory, "Run the café timer")
+            .expect("run");
+        assert_eq!(answer.as_deref(), Some("Waiting for the café timer"));
+        let expected = ["goal", "code", "answer", "not met", "answer"];
+        assert_eq!(kinds(&memory), expected);
+
+        let tested = &mut *run.agent;
+        block_on(tested.worker.ending());
+        let ended = tested.worker.ended();
+        let done = block_on(ended).expect("ended");
+        let done = DoneStep { idle: true, ..done };
+        memory.steps.push(MemoryStep::Done(done));
+        let probe = &mut tested.probe;
+        let running = tested
+            .agent
+            .run(&mut tested.worker, &[], &mut memory, None, probe);
+        let answer = block_on(running).expect("run");
+        assert_eq!(answer.as_deref(), Some("The café timer rang"));
+        let expected = [
+            "goal", "code", "answer", "not met", "answer", "done", "answer", "met",
+        ];
+        assert_eq!(kinds(&memory), expected);
     }
 }

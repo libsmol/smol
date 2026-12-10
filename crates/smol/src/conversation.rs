@@ -3,12 +3,14 @@ use agent_client_protocol_schema::v1::{
     ContentBlock, Meta, SessionUpdate, StopReason, ToolCallContent, ToolCallStatus,
 };
 use anyhow::Result;
-use reaper::wire::{Measured, Notice, BACKGROUND, ERROR, SHELL, UPDATE};
+use reaper::wire::{Measured, Notice, BACKGROUND, ERROR, GOAL, SHELL, UPDATE};
 use serde::Deserialize;
 use serde_json::Value;
 use std::mem;
 use std::ops::AddAssign;
 use std::time::{Duration, Instant};
+
+pub(crate) const GOAL_COMMAND: &str = ":goal";
 
 pub(crate) enum Entry {
     Info(String),
@@ -160,6 +162,12 @@ impl Conversation {
         self.open_turn(Entry::Task(text));
     }
 
+    /// Shows the task that set the goal as the command that set it
+    pub(crate) fn goal(&mut self, condition: &str) {
+        let text = format!("{GOAL_COMMAND} {condition}");
+        self.open_turn(Entry::Task(text));
+    }
+
     fn open_turn(&mut self, opening: Entry) {
         self.revision += 1;
         self.finish_turn(Outcome::Answered);
@@ -258,6 +266,7 @@ impl Conversation {
                 let meta = chunk.meta.as_ref();
                 let amends = meta.is_some_and(|meta| meta.contains_key(UPDATE));
                 let background = meta.is_some_and(|meta| meta.contains_key(BACKGROUND));
+                let goal = meta.is_some_and(|meta| meta.contains_key(GOAL));
                 // Programs that ended as the user sent a task come before it, as a resume shows them,
                 // and only a task sent here has no id
                 let sent =
@@ -278,6 +287,7 @@ impl Conversation {
                             (true, true) => self.push(Entry::Ended(text)),
                             (true, false) => self.open_turn(Entry::Ended(text)),
                             (false, true) => self.amend(&text),
+                            (false, false) if goal => self.goal(&text),
                             (false, false) => self.task(&text),
                         }
                         self.task_id = id;

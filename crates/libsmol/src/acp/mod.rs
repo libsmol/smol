@@ -65,7 +65,11 @@ fn task_of(blocks: Vec<ContentBlock>) -> Task {
     }
 
     let text = texts.join("\n");
-    Task { text, mentions }
+    Task {
+        text,
+        mentions,
+        goal: false,
+    }
 }
 
 /// A line range in a URI fragment, written L10, L10-20, L10-L20 or L10:20

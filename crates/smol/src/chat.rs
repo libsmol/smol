@@ -7,11 +7,11 @@ use agent_client_protocol_schema::v1::{
     ContentBlock, ImageContent, ResourceLink, SessionConfigOption, SessionInfo, SessionUpdate,
 };
 use agent_client_protocol_schema::MaybeUndefined;
-use anyhow::Result;
+use anyhow::{bail, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use image::ImageFormat;
-use reaper::wire::{McpState, McpStatus, Program, MCP_PREFIX};
+use reaper::wire::{Goal, McpState, McpStatus, Program, MCP_PREFIX};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
@@ -75,6 +75,7 @@ pub(crate) struct Session {
     pub(crate) mcp: Vec<McpStatus>,
     /// The programs the code left running that still run, each with when smol first heard it runs
     pub(crate) programs: Vec<(Program, Instant)>,
+    pub(crate) goal: Option<Goal>,
     pub(crate) conversation: Conversation,
     /// The turn in progress
     pub(crate) run: Option<Run>,
@@ -123,6 +124,7 @@ impl Session {
             options,
             mcp: Vec::new(),
             programs: Vec::new(),
+            goal: None,
             conversation: Conversation::default(),
             run: None,
             images: BTreeMap::new(),
@@ -175,6 +177,7 @@ impl Session {
             options: offered,
             mcp,
             programs,
+            goal,
             conversation,
             run: _,
             images: _,
@@ -188,6 +191,7 @@ impl Session {
         title.clear();
         mcp.clear();
         programs.clear();
+        *goal = None;
         *conversation = Conversation::default();
         switched_on.clear();
         dropped.clear();
@@ -271,6 +275,23 @@ impl Session {
         self.run = Some(Run::new());
         let blocks = self.blocks(text);
         self.client.prompt(&self.id, blocks);
+    }
+
+    pub(crate) fn set_goal(&mut self, condition: &str) {
+        self.conversation.goal(condition);
+        self.run = Some(Run::new());
+        let blocks = self.blocks(condition);
+        self.client.goal(&self.id, blocks);
+    }
+
+    pub(crate) fn drop_goal(&mut self) -> Result<()> {
+        if self.goal.is_none() {
+            bail!("goal: none set");
+        }
+
+        self.run = Some(Run::new());
+        self.client.goal(&self.id, Vec::new());
+        Ok(())
     }
 
     /// The image's number, or why it isn't one smol pastes
@@ -394,6 +415,11 @@ impl Session {
             Event::Queued(asked) => Output::Queued(asked),
 
             Event::Background => Output::Background,
+
+            Event::Goal(goal) => {
+                self.goal = goal;
+                Output::Shown
+            }
 
             Event::Programs(listed) => {
                 let mut programs = Vec::new();

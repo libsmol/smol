@@ -7,6 +7,29 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- `:goal <condition>` keeps the model working past its answers until a review
+  finds the condition met. After each answer a fresh request to the same model
+  judges the conversation against the condition: met ends the turn, not met
+  sends the model on with what is missing, and blocked, for a goal that needs
+  something only the user can give, can't be met or stays stuck, stops and
+  waits for the user. An answer with nothing new since the last review ends the
+  turn unreviewed, and programs the code left running that still run then hand
+  the goal a turn once they end. Any message continues the goal, `Esc` pauses
+  it and `:goal clear` drops it. smol shows the goal, its state and why it is
+  blocked in the sidebar.
+- ACP: a prompt with `_smol/goal` set to `true` in its `_meta` sets the goal
+  to its content, or drops the goal when it is empty, and the user chunk of the
+  task that set it carries the same mark when a session is replayed.
+  `_smol/goal` also tells the client of each change in the goal, with its
+  `condition`, its `state` (`open`, `waiting` while programs the code left
+  running still run, or `met`) and, while a review found it blocked, the
+  `reason`, and with `null` once it is dropped.
+  Reviews show as tool calls of kind `think`.
+- The session format is unchanged, so sessions saved before still open.
+  libsmol 0.16.0 and earlier can't open sessions that set a goal.
+
 ## 0.16.0 - 2026-12-07
 
 - smol draws in Alucard, Dracula's light theme, where the terminal's background

@@ -541,6 +541,7 @@ pub(crate) mod tests {
         let files = TaskStep {
             text: " \n".to_owned(),
             files: vec![attached],
+            goal: false,
         };
         for (task, expected) in [(lines, "First line second line"), (files, "screenshot.png")] {
             let memory = AgentMemory {

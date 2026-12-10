@@ -1,6 +1,7 @@
 use crate::acp::rpc::{Lines, Out, Peer};
-use crate::acp::session::{self, Message, Opening, Prompt, Shell};
+use crate::acp::session::{self, Ask, Message, Opening, Prompt, Shell};
 use crate::acp::{rfc3339, task_of, to_value, App};
+use crate::agent::Task;
 use crate::config;
 use crate::config::setup::SETUP_ARG;
 use crate::history::HistoryStore;
@@ -16,7 +17,7 @@ use agent_client_protocol_schema::v1::{
 };
 use agent_client_protocol_schema::ProtocolVersion;
 use reaper::cause;
-use reaper::wire::{self, Addressed, BACKGROUND, SHELL};
+use reaper::wire::{self, Addressed, BACKGROUND, GOAL, SHELL};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -309,17 +310,25 @@ impl Router {
             m if m == names.session_prompt => {
                 let request: PromptRequest = parsed(params)?;
                 let meta = request.meta.as_ref();
-                let marked = meta.and_then(|meta| meta.get(BACKGROUND));
-                let task = match marked.and_then(Value::as_bool) {
-                    Some(true) => None,
-                    _ => Some(task_of(request.prompt)),
+                let marked =
+                    |name| meta.and_then(|meta| meta.get(name)) == Some(&Value::Bool(true));
+                let background = marked(BACKGROUND);
+                let goal = marked(GOAL);
+                let task = task_of(request.prompt);
+                // An empty goal drops the goal
+                let empty = task.text.trim().is_empty() && task.mentions.is_empty();
+                let ask = match (background, goal, empty) {
+                    (true, _, _) => Ask::Programs,
+                    (false, true, true) => Ask::DropGoal,
+                    (false, true, false) => Ask::Task(Task { goal: true, ..task }),
+                    (false, false, _) => Ask::Task(task),
                 };
 
                 let session = &request.session_id.0;
                 let turn = self.next_turn(session)?;
                 let prompt = Prompt {
                     id: id.clone(),
-                    task,
+                    ask,
                     turn,
                 };
                 self.send(session, Message::Prompt(prompt))?;

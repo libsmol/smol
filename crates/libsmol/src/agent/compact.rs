@@ -14,7 +14,7 @@ use tracing::{info, warn};
 const RESERVE_SHARE: f64 = 0.15;
 const MAX_RESERVE_TOKENS: u64 = 16_384;
 const MAX_RECENT_SHARE: f64 = 0.15;
-/// The rest is left for the summary
+/// The rest is left for the summary or the review
 const MAX_TRANSCRIPT_SHARE: f64 = 0.7;
 const MIN_TRANSCRIPT_SHARE: f64 = 0.25;
 const MIN_OBSERVATION_CHARS: usize = 1024;
@@ -108,17 +108,11 @@ impl Turn<'_> {
         // and cut only a step too big alone
         let mut start = 0;
         while start < older.len() {
-            // The request also holds the output limit, the prompt and the summary so far,
-            // and a smaller budget would make every step a chunk of its own
-            let mut budget = (window as f64 * MAX_TRANSCRIPT_SHARE) as u64;
-            if let Some(output) = output {
-                let asked = prompt::summary("", previous.as_deref(), true);
-                let fixed = text_bytes(SUMMARIZER) + text_bytes(&asked);
-                let fixed = estimate(fixed);
-                let room = window.saturating_sub(output + fixed);
-                let least = (window as f64 * MIN_TRANSCRIPT_SHARE) as u64;
-                budget = budget.min(room).max(least);
-            }
+            // The request also holds the prompt and the summary so far
+            let asked = prompt::summary("", previous.as_deref(), true);
+            let fixed = text_bytes(SUMMARIZER) + text_bytes(&asked);
+            let fixed = estimate(fixed);
+            let budget = transcript_budget(window, output, fixed);
 
             // Steps up to `end` fit and steps up to `over` do not
             let mut end = start + 1;
@@ -219,8 +213,21 @@ impl Turn<'_> {
     }
 }
 
+/// What the transcript of a request takes of the window, when the request also holds the output
+/// limit and `fixed` tokens, as a smaller budget would make every step a chunk of its own
+pub(crate) fn transcript_budget(window: u64, output: Option<u64>, fixed: u64) -> u64 {
+    let share = (window as f64 * MAX_TRANSCRIPT_SHARE) as u64;
+    let Some(output) = output else {
+        return share;
+    };
+
+    let room = window.saturating_sub(output + fixed);
+    let least = (window as f64 * MIN_TRANSCRIPT_SHARE) as u64;
+    share.min(room).max(least)
+}
+
 /// Always returns a transcript however long, cutting observations first and then the middle
-fn squeezed(steps: &[&MemoryStep], budget: u64) -> String {
+pub(crate) fn squeezed(steps: &[&MemoryStep], budget: u64) -> String {
     // Stored observations are already cut and a second cut would lose their count,
     // so try them as they are
     let mut max = usize::MAX;
@@ -393,7 +400,7 @@ mod tests {
         };
         assert_eq!(summary.globals, held);
         let after = contents(&requests[3]);
-        let summarized = prompt::summarized(summary, &["Add 1 to x"]);
+        let summarized = prompt::summarized(summary, None, &["Add 1 to x"]);
         assert_eq!(
             after[1..],
             [summarized.as_str(), "eval:\nprint('data')", "data"]
@@ -413,6 +420,8 @@ mod tests {
                 MemoryStep::Shell(_) => "shell",
                 MemoryStep::Restarted => "restarted",
                 MemoryStep::Done(_) => "done",
+                MemoryStep::Review(_) => "review",
+                MemoryStep::Dropped => "dropped",
             };
             kinds.push(kind);
         }
@@ -519,7 +528,7 @@ mod tests {
         let MemoryStep::Summary(summary) = &memory.steps[4] else {
             panic!("{:?}", memory.steps);
         };
-        let summarized = prompt::summarized(summary, &[]);
+        let summarized = prompt::summarized(summary, None, &[]);
         let after = contents(&requests[3]);
         assert_eq!(after[1..], [summarized.as_str(), "x is 41.", "Add 1 to x"]);
     }

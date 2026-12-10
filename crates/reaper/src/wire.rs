@@ -13,6 +13,9 @@ pub const IMAGES: &str = "_smol/images";
 pub const BACKGROUND: &str = "_smol/background";
 /// Sent with the programs the code left running whenever they change
 pub const PROGRAMS: &str = "_smol/programs";
+/// Sent with the goal whenever it changes, and set to `true` on the prompt that sets the goal
+/// to its content, or drops it when empty, and on the user chunk of the task that set it
+pub const GOAL: &str = "_smol/goal";
 /// Marks a user chunk that amends the task, with the value `true`
 pub const UPDATE: &str = "_smol/update";
 /// Replied to like a prompt, and marks its tool calls with `true`
@@ -81,6 +84,32 @@ pub struct Servers {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Programs {
     pub programs: Vec<Program>,
+}
+
+/// What `GOAL` carries besides the session's id, with no goal once it is dropped
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GoalUpdate {
+    pub goal: Option<Goal>,
+}
+
+/// The goal a prompt set, whose condition a review checks after each answer
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Goal {
+    pub condition: String,
+    pub state: GoalState,
+    /// Why a review found it blocked, while it waits for the user
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GoalState {
+    /// Worked on while a turn runs, and waiting for the user otherwise
+    Open,
+    /// Programs the code left running still run, which hand it a turn once they end
+    Waiting,
+    Met,
 }
 
 /// A program the code left running, which a session also keeps among those that ended
