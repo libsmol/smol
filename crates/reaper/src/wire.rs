@@ -88,7 +88,8 @@ pub struct Programs {
     pub programs: Vec<Program>,
 }
 
-/// What `GOAL` carries besides the session's id, with no goal once it is dropped
+/// What `GOAL` carries besides the session's id, with no goal once it is dropped or met before the
+/// latest turn
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GoalUpdate {
     pub goal: Option<Goal>,
@@ -110,9 +111,8 @@ pub enum GoalState {
     /// Programs the code left running still run, which hand it a turn once they end
     Waiting,
     /// The last review found it can't be met without the user, who learns why
-    Blocked {
-        reason: String,
-    },
+    Blocked { reason: String },
+    /// Until the next turn starts
     Met,
 }
 
