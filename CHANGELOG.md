@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.17.1 - 2026-12-13
 
 - The first request of a turn after a compaction that summarized the task at
   work no longer misses the prompt cache. The summary's message dropped that
