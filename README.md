@@ -183,9 +183,11 @@ Run `smol` in the directory you want to work in, then type a task.
   programs the code left running that still run then hand the goal a turn once
   they end. Any message you send continues the goal, `Esc` pauses it and
   `:goal clear` drops it. Each review shows in the conversation by its verdict,
-  and the sidebar shows the goal, its state and why it is blocked. The review sees only the conversation, so a condition that names its
-  proof, such as "`pytest -q` exits 0 and nothing in tests/ changes", is judged
-  more reliably; it can't tell that a test was edited to pass.
+  and the sidebar shows the goal, its state and why it is blocked, and a met
+  goal until your next message. The review sees only the conversation, so a
+  condition that names its proof, such as "`pytest -q` exits 0 and nothing in
+  tests/ changes", is judged more reliably; it can't tell that a test was
+  edited to pass.
 - Paths written as `@path` are attached to the message.
 - `ctrl+v` (`alt+v` on Windows, where the terminal keeps `ctrl+v`) pastes the
   image on the clipboard into the message as `[image #1]`, and the model gets

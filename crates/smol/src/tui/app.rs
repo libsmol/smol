@@ -773,35 +773,38 @@ impl App {
 
         let goal = self.session.goal.as_ref().map(|goal| &goal.state);
         // Worded before the queue runs, which may open another session
-        let said = match (&ended, goal) {
-            // A goal waiting for programs goes on once they end, so its turn's end is no news yet
-            (Some(Outcome::Answered), Some(GoalState::Waiting)) => None,
-            (Some(Outcome::Answered), Some(GoalState::Blocked { reason })) => {
-                let first = markdown::first_line(reason);
-                match first.is_empty() {
-                    true => Some("Blocked".to_owned()),
-                    false => Some(format!("Blocked: {first}")),
+        let said = match &ended {
+            // The goal speaks for a turn that answered, not for a command the user ran meanwhile
+            Some(Outcome::Answered) => match (self.session.conversation.said(), goal) {
+                // A goal waiting for programs goes on once they end, so its turn's end is no news yet
+                (Said::Answer(_), Some(GoalState::Waiting)) => None,
+                (Said::Answer(_), Some(GoalState::Blocked { reason })) => {
+                    let first = markdown::first_line(reason);
+                    match first.is_empty() {
+                        true => Some("Blocked".to_owned()),
+                        false => Some(format!("Blocked: {first}")),
+                    }
                 }
-            }
-            (Some(Outcome::Answered), _) => {
-                // A command may hold secrets, which notification centers keep
-                let first = match self.session.conversation.said() {
-                    Said::Answer(answer) => markdown::first_line(&answer),
-                    Said::Shell(shell) => match &shell.end {
-                        ShellEnd::Failed(reason) => format!("Failed: {reason}"),
-                        _ => String::new(),
-                    },
-                };
-                match first.is_empty() {
-                    true => Some("Done".to_owned()),
-                    false => Some(first),
+                (said, _) => {
+                    // A command may hold secrets, which notification centers keep
+                    let first = match said {
+                        Said::Answer(answer) => markdown::first_line(&answer),
+                        Said::Shell(shell) => match &shell.end {
+                            ShellEnd::Failed(reason) => format!("Failed: {reason}"),
+                            _ => String::new(),
+                        },
+                    };
+                    match first.is_empty() {
+                        true => Some("Done".to_owned()),
+                        false => Some(first),
+                    }
                 }
-            }
-            (Some(Outcome::Failed(error)), _) => {
+            },
+            Some(Outcome::Failed(error)) => {
                 let first = error.trim().lines().next().unwrap_or_default();
                 Some(format!("Failed: {first}"))
             }
-            (Some(Outcome::Cancelled) | None, _) => None,
+            Some(Outcome::Cancelled) | None => None,
         };
         let title = &self.session.title;
         let alerted = |said: String| {

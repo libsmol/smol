@@ -21,6 +21,9 @@ but their files stay in `~/.smol/projects` untouched.
   the reason, until the next turn starts, where it showed as paused like one
   the user interrupted. A desktop notification of a turn that ends so says the
   reason.
+- A met goal leaves smol's sidebar once the next turn starts, where it stayed
+  until cleared, also in a session resumed days later. `:goal clear` on a met
+  goal says so, where it told the model the user dropped a finished goal.
 - smol shows a review of the goal by its verdict, as `Goal met`, `Goal not met`
   or `Goal blocked` in green, yellow or red, where it showed as a tool call
   like the model's own work, and shows why a goal is blocked whole instead of
@@ -28,9 +31,11 @@ but their files stay in `~/.smol/projects` untouched.
 - Reviews give their reason in the language of the goal, where one could come
   in English for a goal written in another language.
 - ACP: `_smol/goal` gives a goal a review found blocked the state `blocked`,
-  which alone carries the `reason`. A finished review takes its verdict for its
-  title and carries it as `verdict` (`met`, `not_met` or `blocked`) in the
-  `_meta` of its tool call update, whose content is now only the reason.
+  which alone carries the `reason`, and turns `null` for a met goal once a turn
+  starts. An empty prompt marked `_smol/goal` drops only a goal still open. A
+  finished review takes its verdict for its title and carries it as `verdict`
+  (`met`, `not_met` or `blocked`) in the `_meta` of its tool call update, whose
+  content is now only the reason.
 
 ## 0.17.0 - 2026-12-10
 

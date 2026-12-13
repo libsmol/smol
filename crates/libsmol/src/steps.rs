@@ -413,14 +413,7 @@ impl AgentMemory {
             steps: Vec::new(),
         };
 
-        let mut open = None;
-        for step in &self.steps {
-            match step {
-                MemoryStep::Task(task) if task.goal => open = Some(task),
-                MemoryStep::Review(review) if review.verdict == Verdict::Met => open = None,
-                MemoryStep::Dropped => open = None,
-                _ => {}
-            }
+        for (index, step) in self.steps.iter().enumerate() {
             let MemoryStep::Summary(summary) = step else {
                 visible.steps.push(step);
                 continue;
@@ -452,6 +445,8 @@ impl AgentMemory {
                 visible.task = None;
                 visible.updates.clear();
             }
+            let before = &self.steps[..index];
+            let open = last_goal(before).filter(Goal::open).map(|goal| goal.task);
             visible.goal = open.filter(|task| visible.find(task).is_none());
         }
 
@@ -624,21 +619,25 @@ impl AgentMemory {
         false
     }
 
-    /// The goal set last, unless the user dropped it
     pub(crate) fn goal(&self) -> Option<Goal<'_>> {
-        let mut review = None;
-        for step in self.steps.iter().rev() {
-            match step {
-                MemoryStep::Dropped => return None,
-                MemoryStep::Review(found) => {
-                    review.get_or_insert(found);
-                }
-                MemoryStep::Task(task) if task.goal => return Some(Goal { task, review }),
-                _ => {}
-            }
-        }
-        None
+        last_goal(&self.steps)
     }
+}
+
+/// The goal set last among `steps`, unless the user dropped it
+fn last_goal(steps: &[MemoryStep]) -> Option<Goal<'_>> {
+    let mut review = None;
+    for step in steps.iter().rev() {
+        match step {
+            MemoryStep::Dropped => return None,
+            MemoryStep::Review(found) => {
+                review.get_or_insert(found);
+            }
+            MemoryStep::Task(task) if task.goal => return Some(Goal { task, review }),
+            _ => {}
+        }
+    }
+    None
 }
 
 pub(crate) struct Goal<'a> {

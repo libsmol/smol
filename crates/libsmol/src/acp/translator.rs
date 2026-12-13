@@ -201,27 +201,32 @@ impl Translator {
     pub(crate) fn goal(&mut self, memory: &AgentMemory) {
         let goal = match memory.goal() {
             Some(goal) => {
-                // A blocked goal waits for the user until a turn starts, past a command they ran
-                let mut blocked = None;
+                // The last review stands until a turn starts, also past a command the user ran
+                let mut ruled = None;
                 for step in memory.steps.iter().rev() {
                     if let MemoryStep::Review(review) = step {
-                        let found = review.verdict == Verdict::Blocked;
-                        blocked = found.then(|| review.reason.clone());
+                        ruled = Some(review);
                         break;
                     }
                     if step.starts_turn() {
                         break;
                     }
                 }
+
                 let running = !self.programs.is_empty();
-                let state = match (goal.open(), blocked) {
-                    (false, _) => GoalState::Met,
-                    (true, Some(reason)) => GoalState::Blocked { reason },
-                    (true, None) if running => GoalState::Waiting,
-                    (true, None) => GoalState::Open,
+                let state = match (goal.open(), ruled) {
+                    (false, Some(_)) => Some(GoalState::Met),
+                    // A met goal leaves once a turn starts
+                    (false, None) => None,
+                    (true, Some(review)) if review.verdict == Verdict::Blocked => {
+                        let reason = review.reason.clone();
+                        Some(GoalState::Blocked { reason })
+                    }
+                    (true, _) if running => Some(GoalState::Waiting),
+                    (true, _) => Some(GoalState::Open),
                 };
                 let condition = goal.task.text.clone();
-                Some(Goal { condition, state })
+                state.map(|state| Goal { condition, state })
             }
             None => None,
         };
@@ -813,7 +818,8 @@ mod tests {
     }
 
     /// An open goal waits for the programs still running, unless a review found it blocked,
-    /// which has it wait for the user until a turn starts, also past a command they ran
+    /// which has it wait for the user until a turn starts, also past a command they ran,
+    /// and a met goal shows until a turn starts
     #[test]
     fn goal_states() {
         let (mut translator, mut sent) = translator(1000);
@@ -850,7 +856,14 @@ mod tests {
         translator.goal(&memory);
         memory.steps.push(MemoryStep::Task(asked("It's Café Zoë")));
         translator.goal(&memory);
-        memory.steps.push(MemoryStep::Dropped);
+        let met = ReviewStep {
+            verdict: Verdict::Met,
+            reason: String::new(),
+            usage: Usage::default(),
+        };
+        memory.steps.push(MemoryStep::Review(met));
+        translator.goal(&memory);
+        memory.steps.push(MemoryStep::Task(asked("Thanks")));
         translator.goal(&memory);
 
         let told: Vec<Value> = drained(&mut sent)
@@ -863,6 +876,7 @@ mod tests {
             json!({ "condition": condition, "state": "waiting" }),
             json!({ "condition": condition, "state": "blocked", "reason": "needs the café key" }),
             json!({ "condition": condition, "state": "waiting" }),
+            json!({ "condition": condition, "state": "met" }),
             Value::Null,
         ];
         assert_eq!(told, expected);

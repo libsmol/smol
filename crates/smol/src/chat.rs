@@ -11,7 +11,7 @@ use anyhow::{bail, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use image::ImageFormat;
-use reaper::wire::{Goal, McpState, McpStatus, Program, MCP_PREFIX};
+use reaper::wire::{Goal, GoalState, McpState, McpStatus, Program, MCP_PREFIX};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
@@ -285,8 +285,10 @@ impl Session {
     }
 
     pub(crate) fn drop_goal(&mut self) -> Result<()> {
-        if self.goal.is_none() {
-            bail!("goal: none set");
+        match self.goal.as_ref().map(|goal| &goal.state) {
+            None => bail!("goal: none set"),
+            Some(GoalState::Met) => bail!("goal: already met"),
+            Some(_) => {}
         }
 
         self.run = Some(Run::new());

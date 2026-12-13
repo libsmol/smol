@@ -363,7 +363,8 @@ impl Session {
         let task = match prompt.ask {
             Ask::Task(task) => Some(task),
             Ask::DropGoal => {
-                if self.memory.goal().is_some() {
+                let open = self.memory.goal().is_some_and(|goal| goal.open());
+                if open {
                     self.memory.steps.push(MemoryStep::Dropped);
                     self.keeper.save(&self.memory);
                     info!("goal: dropped");
@@ -1077,7 +1078,7 @@ mod tests {
                 return Ok("Café tests".to_owned());
             }
             if system == prompt::reviewer() {
-                return Ok("met".to_owned());
+                return Ok("blocked\nneeds the café key".to_owned());
             }
             Ok("All café tests pass".to_owned())
         });
@@ -1099,7 +1100,7 @@ mod tests {
         let announced = |message: &&Value| message["method"] == GOAL;
         let state = |message: &Value| message["params"]["goal"]["state"].clone();
         let states: Vec<Value> = seen.iter().filter(announced).map(state).collect();
-        assert_eq!(states, [json!("open"), json!("met"), Value::Null]);
+        assert_eq!(states, [json!("open"), json!("blocked"), Value::Null]);
         fs::remove_dir_all(&dir).ok();
     }
 }

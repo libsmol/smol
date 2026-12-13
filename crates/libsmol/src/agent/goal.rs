@@ -35,11 +35,12 @@ impl Turn<'_> {
             // From the goal's task on, or from the summary that took it in
             let visible = self.memory.visible();
             let start = visible.find(goal.task);
-            let lead = MemoryStep::Task(goal.task.clone());
+            let lead;
             let (summary, steps) = match start {
                 Some(start) => (None, visible.steps[start..].to_vec()),
                 None => {
                     let summary = visible.summary.map(|summary| summary.summary.as_str());
+                    lead = MemoryStep::Task(goal.task.clone());
                     let mut steps = vec![&lead];
                     steps.extend(&visible.steps);
                     (summary, steps)
