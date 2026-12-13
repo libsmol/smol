@@ -1,7 +1,7 @@
 use crate::model::{ChatMessage, Media, MediaKind, Part, Sealed, TokenUsage, ToolCall};
 use crate::prompt;
 use crate::worker::Globals;
-use reaper::wire::Program;
+use reaper::wire::{Program, Verdict};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Not;
@@ -273,14 +273,6 @@ pub(crate) struct SummaryStep {
     pub(crate) used: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Verdict {
-    Met,
-    NotMet,
-    Blocked,
-}
-
 /// A review of the open goal after an answer
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ReviewStep {
@@ -337,9 +329,7 @@ impl MemoryStep {
                 return vec![ChatMessage::user(text)];
             }
             MemoryStep::Review(review) => {
-                let Some(text) = prompt::reviewed(review) else {
-                    return Vec::new();
-                };
+                let text = prompt::reviewed(review);
                 return vec![ChatMessage::user(text)];
             }
             MemoryStep::Dropped => return vec![ChatMessage::user(prompt::DROPPED)],
@@ -417,12 +407,20 @@ impl AgentMemory {
     pub(crate) fn visible(&self) -> Visible<'_> {
         let mut visible = Visible {
             summary: None,
+            goal: None,
             task: None,
             updates: Vec::new(),
             steps: Vec::new(),
         };
 
+        let mut open = None;
         for step in &self.steps {
+            match step {
+                MemoryStep::Task(task) if task.goal => open = Some(task),
+                MemoryStep::Review(review) if review.verdict == Verdict::Met => open = None,
+                MemoryStep::Dropped => open = None,
+                _ => {}
+            }
             let MemoryStep::Summary(summary) = step else {
                 visible.steps.push(step);
                 continue;
@@ -447,6 +445,14 @@ impl AgentMemory {
                 }
             }
             visible.summary = Some(summary);
+
+            // Only the steps before the summary decide this, as a later change misses the prompt cache
+            let moved_on = visible.steps.iter().any(|kept| kept.starts_turn());
+            if moved_on {
+                visible.task = None;
+                visible.updates.clear();
+            }
+            visible.goal = open.filter(|task| visible.find(task).is_none());
         }
 
         visible
@@ -487,40 +493,32 @@ impl AgentMemory {
         let mut messages = vec![message];
 
         if let Some(summary) = visible.summary {
-            // An open goal stays at work across turns, so it comes back once its task is summarized
-            let goal = self.goal().filter(Goal::open).map(|goal| goal.task);
-            let goal = goal.filter(|task| visible.find(task).is_none());
-            let goal = goal.map(|task| task.text.as_str());
+            let goal = visible.goal.map(|task| task.text.as_str());
+            // A goal comes back as the goal instead
+            let task = visible.task.filter(|task| !task.goal);
+            let task = task.map(|task| task.text.as_str());
+            let task = task.filter(|text| !text.is_empty());
 
-            // A turn opened since leaves no summarized task or update at work
-            let moved_on = visible.steps.iter().any(|step| step.starts_turn());
-            let mut current = Vec::new();
-            if !moved_on {
-                // A goal comes back as the goal instead
-                let task = visible.task.filter(|task| !task.goal);
-                let task = task.map(|task| task.text.as_str());
-                let task = task.filter(|text| !text.is_empty());
-
-                // Updates aren't refused when oversized like tasks are,
-                // so once they and the task pass half the window only the latest that fit come back
-                let mut kept = visible.updates.len();
-                if let Some(window) = window {
-                    let mut size = task.map_or(0, text_bytes);
-                    kept = 0;
-                    for update in visible.updates.iter().rev() {
-                        size += text_bytes(update);
-                        if estimate(size) > window / 2 {
-                            break;
-                        }
-                        kept += 1;
+            // Updates aren't refused when oversized like tasks are,
+            // so once they and the task pass half the window only the latest that fit come back
+            let mut kept = visible.updates.len();
+            if let Some(window) = window {
+                let mut size = task.map_or(0, text_bytes);
+                kept = 0;
+                for update in visible.updates.iter().rev() {
+                    size += text_bytes(update);
+                    if estimate(size) > window / 2 {
+                        break;
                     }
+                    kept += 1;
                 }
-                current.extend(task);
-                let updates = &visible.updates[visible.updates.len() - kept..];
-                // One sent with attachments only retells nothing
-                let worded = updates.iter().filter(|text| !text.is_empty());
-                current.extend(worded);
             }
+            let mut current = Vec::new();
+            current.extend(task);
+            let updates = &visible.updates[visible.updates.len() - kept..];
+            // One sent with attachments only retells nothing
+            let worded = updates.iter().filter(|text| !text.is_empty());
+            current.extend(worded);
 
             let text = prompt::summarized(summary, goal, &current);
             messages.push(ChatMessage::user(text));
@@ -657,9 +655,11 @@ impl Goal<'_> {
 
 pub(crate) struct Visible<'a> {
     pub(crate) summary: Option<&'a SummaryStep>,
-    /// The task of the last turn among the summarized steps, if it had one
+    /// The goal still open when the summary was made, if it took in the goal's task
+    goal: Option<&'a TaskStep>,
+    /// The task at work when the summary was made, if it took that task in
     task: Option<&'a TaskStep>,
-    /// What arrived during that turn that was summarized too
+    /// What arrived for that task that the summary took in too
     updates: Vec<&'a str>,
     pub(crate) steps: Vec<&'a MemoryStep>,
 }
@@ -808,8 +808,9 @@ pub(crate) mod tests {
         assert!(summary.globals.is_empty(), "{:?}", summary.globals);
     }
 
-    /// After a summary the task at work comes back with its updates as written, and once programs
-    /// that ended while no turn ran opened a turn, only what was written during that turn does
+    /// After a summary the task at work when it was made comes back with its updates as written,
+    /// also once the next turn starts, and once programs that ended while no turn ran opened a turn,
+    /// only what was written during that turn does
     #[test]
     fn current_task_retold() {
         let summary = SummaryStep {
@@ -824,9 +825,15 @@ pub(crate) mod tests {
             MemoryStep::Action(Box::new(coded("print(2)", Some("2".to_owned())))),
             MemoryStep::Summary(summary.clone()),
         ];
-        let sent = AgentMemory { steps: working }.conversation("", &all, None);
+        let mut memory = AgentMemory { steps: working };
         let current = ["Count the cafés", "Count the naïve ones too"];
         let retold = prompt::summarized(&summary, None, &current);
+        let sent = memory.conversation("", &all, None);
+        assert_eq!(content(&sent[1]), retold);
+        memory
+            .steps
+            .push(MemoryStep::Task(asked("Count the crème brûlées")));
+        let sent = memory.conversation("", &all, None);
         assert_eq!(content(&sent[1]), retold);
 
         let idle = DoneStep {
@@ -854,8 +861,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// An open goal comes back after a summary through the turns that follow it, as the goal and
-    /// not as the task at work, and neither a met goal nor one still in the conversation does
+    /// A goal open when a summary was made comes back after it as the goal and not as the task at
+    /// work, also once a review finds it met, and neither a goal met before nor one still in the
+    /// conversation does
     #[test]
     fn goal_retold() {
         let condition = "Make the café tests pass";
@@ -890,7 +898,15 @@ pub(crate) mod tests {
         assert_eq!(saved[0]["goal"], true, "{saved}");
         assert!(saved[2].get("goal").is_none(), "{saved}");
         let expected = prompt::summarized(&summary, Some(condition), &["Skip the naïve test"]);
-        assert_eq!(retold(open), expected);
+        assert_eq!(retold(open.clone()), expected);
+
+        let mut finished = open;
+        finished.push(MemoryStep::Action(Box::new(replied("All pass"))));
+        finished.push(MemoryStep::Review(met.clone()));
+        let sent = AgentMemory { steps: finished }.conversation("", &all, None);
+        assert_eq!(content(&sent[1]), expected);
+        let told = sent.last().expect("message");
+        assert_eq!(content(told), prompt::reviewed(&met));
 
         let reached = vec![
             MemoryStep::Task(goal.clone()),

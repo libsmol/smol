@@ -3,13 +3,15 @@ use crate::agent::{Event, Failure};
 use crate::prompt::{self, SKIPPED, TOOL};
 use crate::steps::{
     estimate, text_bytes, AgentMemory, AgentStep, Call, CallError, DoneStep, Exit, MemoryStep,
-    ReviewStep, ShellStep, StepError, SummaryStep, TaskStep, Usage, Verdict,
+    ReviewStep, ShellStep, StepError, SummaryStep, TaskStep, Usage,
 };
 use agent_client_protocol_schema::v1::{
     ContentBlock, ContentChunk, MessageId, Meta, ResourceLink, SessionUpdate, ToolCall,
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
 };
-use reaper::wire::{Goal, GoalState, Measured, Program, BACKGROUND, ERROR, GOAL, SHELL, UPDATE};
+use reaper::wire::{
+    Goal, GoalState, Measured, Program, Verdict, BACKGROUND, ERROR, GOAL, SHELL, UPDATE, VERDICT,
+};
 use reqwest::Url;
 use serde_json::{json, Value};
 use std::mem;
@@ -199,25 +201,27 @@ impl Translator {
     pub(crate) fn goal(&mut self, memory: &AgentMemory) {
         let goal = match memory.goal() {
             Some(goal) => {
-                // A goal a review found blocked waits for the user, who learns why
-                let reason = match memory.steps.last() {
-                    Some(MemoryStep::Review(review)) if review.verdict == Verdict::Blocked => {
-                        Some(review.reason.clone())
+                // A blocked goal waits for the user until a turn starts, past a command they ran
+                let mut blocked = None;
+                for step in memory.steps.iter().rev() {
+                    if let MemoryStep::Review(review) = step {
+                        let found = review.verdict == Verdict::Blocked;
+                        blocked = found.then(|| review.reason.clone());
+                        break;
                     }
-                    _ => None,
-                };
-                let waiting = reason.is_none() && !self.programs.is_empty();
-                let state = match (goal.open(), waiting) {
+                    if step.starts_turn() {
+                        break;
+                    }
+                }
+                let running = !self.programs.is_empty();
+                let state = match (goal.open(), blocked) {
                     (false, _) => GoalState::Met,
-                    (true, true) => GoalState::Waiting,
-                    (true, false) => GoalState::Open,
+                    (true, Some(reason)) => GoalState::Blocked { reason },
+                    (true, None) if running => GoalState::Waiting,
+                    (true, None) => GoalState::Open,
                 };
                 let condition = goal.task.text.clone();
-                Some(Goal {
-                    condition,
-                    state,
-                    reason,
-                })
+                Some(Goal { condition, state })
             }
             None => None,
         };
@@ -529,37 +533,51 @@ impl Translator {
         self.thinking = Some(id);
     }
 
-    /// Closes the call `think` opened with what came of it
-    fn thought(&mut self, result: Result<String, &Failure>) {
+    /// The update that closes the call `think` opened with what came of it
+    fn thought(&mut self, result: Result<String, &Failure>) -> Option<ToolCallUpdate> {
         let (status, text) = match result {
             Ok(text) => (ToolCallStatus::Completed, text),
             // The step that follows or the turn's end reports the interrupt
             Err(Failure::Interrupted) => (ToolCallStatus::Failed, String::new()),
             Err(error) => (ToolCallStatus::Failed, error.to_string()),
         };
-        if let Some(id) = self.thinking.take() {
-            let mut content = Vec::new();
-            if !text.is_empty() {
-                let text = ToolCallContent::from(text);
-                content.push(text);
-            }
-            let fields = ToolCallUpdateFields::new().status(status).content(content);
-            let update = ToolCallUpdate::new(id, fields);
-            self.peer.update(SessionUpdate::ToolCallUpdate(update));
+        let id = self.thinking.take()?;
+
+        let mut content = Vec::new();
+        if !text.is_empty() {
+            let text = ToolCallContent::from(text);
+            content.push(text);
         }
+        let fields = ToolCallUpdateFields::new().status(status).content(content);
+        Some(ToolCallUpdate::new(id, fields))
     }
 
     fn compact_end(&mut self, result: Result<&SummaryStep, &Failure>) {
         let shown = result.map(|summary| summary.summary.clone());
-        self.thought(shown);
+        if let Some(update) = self.thought(shown) {
+            self.peer.update(SessionUpdate::ToolCallUpdate(update));
+        }
         if let Ok(summary) = result {
             self.report_usage(&summary.usage, summary.used, false);
         }
     }
 
+    /// A finished review takes its verdict for the title, with the verdict in `_meta`
     fn review_end(&mut self, result: Result<&ReviewStep, &Failure>) {
-        let shown = result.map(prompt::ruled);
-        self.thought(shown);
+        let shown = result.map(|review| review.reason.clone());
+        if let Some(mut update) = self.thought(shown) {
+            if let Ok(review) = result {
+                let title = match review.verdict {
+                    Verdict::Met => "Goal met",
+                    Verdict::NotMet => "Goal not met",
+                    Verdict::Blocked => "Goal blocked",
+                };
+                update.fields.title = Some(title.to_owned());
+                let verdict = (VERDICT.to_owned(), json!(review.verdict));
+                update = update.meta(Meta::from_iter([verdict]));
+            }
+            self.peer.update(SessionUpdate::ToolCallUpdate(update));
+        }
         if let Ok(review) = result {
             self.report_usage(&review.usage, None, false);
         }
@@ -760,7 +778,8 @@ mod tests {
         assert!(replayed.len() < live.len(), "{replayed:?}");
     }
 
-    /// A goal comes back as its condition marked as the goal, and its reviews as they showed live
+    /// A goal comes back as its condition marked as the goal, and its reviews as they showed live,
+    /// each with its verdict
     #[test]
     fn goal_replayed() {
         let (mut live, mut sent) = translator(1000);
@@ -784,12 +803,17 @@ mod tests {
         let set = &replayed[0]["params"]["update"];
         assert_eq!(set["content"]["text"], "Count the cafés", "{set}");
         assert_eq!(set["_meta"][GOAL], true, "{set}");
+        let verdicts: Vec<&Value> = replayed
+            .iter()
+            .filter_map(|message| message["params"]["update"]["_meta"].get(VERDICT))
+            .collect();
+        assert_eq!(verdicts, [&json!("not_met"), &json!("met")]);
         let replayed = shown(&replayed);
         assert_eq!(replayed[1..], shown(&live));
     }
 
-    /// An open goal waits for the programs still running,
-    /// unless a review found it blocked, which has it wait for the user
+    /// An open goal waits for the programs still running, unless a review found it blocked,
+    /// which has it wait for the user until a turn starts, also past a command they ran
     #[test]
     fn goal_states() {
         let (mut translator, mut sent) = translator(1000);
@@ -816,6 +840,16 @@ mod tests {
         translator.goal(&memory);
         memory.steps.push(MemoryStep::Review(blocked));
         translator.goal(&memory);
+        let ran = ShellStep {
+            command: "ls".to_owned(),
+            shell: "sh".to_owned(),
+            output: "café.py".to_owned(),
+            end: Exit::Exited(0),
+        };
+        memory.steps.push(MemoryStep::Shell(ran));
+        translator.goal(&memory);
+        memory.steps.push(MemoryStep::Task(asked("It's Café Zoë")));
+        translator.goal(&memory);
         memory.steps.push(MemoryStep::Dropped);
         translator.goal(&memory);
 
@@ -827,7 +861,8 @@ mod tests {
         let expected = [
             json!({ "condition": condition, "state": "open" }),
             json!({ "condition": condition, "state": "waiting" }),
-            json!({ "condition": condition, "state": "open", "reason": "needs the café key" }),
+            json!({ "condition": condition, "state": "blocked", "reason": "needs the café key" }),
+            json!({ "condition": condition, "state": "waiting" }),
             Value::Null,
         ];
         assert_eq!(told, expected);

@@ -27,6 +27,8 @@ pub const MCP_PREFIX: &str = "mcp.";
 // Keys in `_meta`, besides those of `Measured`
 /// How a shell command ended, as a string
 pub const ERROR: &str = "error";
+/// The `Verdict` of the tool call that shows a review of the goal
+pub const VERDICT: &str = "verdict";
 
 /// What `NOTICE` carries besides the session's id
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,20 +98,31 @@ pub struct GoalUpdate {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Goal {
     pub condition: String,
+    #[serde(flatten)]
     pub state: GoalState,
-    /// Why a review found it blocked, while it waits for the user
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
 pub enum GoalState {
     /// Worked on while a turn runs, and waiting for the user otherwise
     Open,
     /// Programs the code left running still run, which hand it a turn once they end
     Waiting,
+    /// The last review found it can't be met without the user, who learns why
+    Blocked {
+        reason: String,
+    },
     Met,
+}
+
+/// What a review of the goal found, also as sessions save it
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Met,
+    NotMet,
+    Blocked,
 }
 
 /// A program the code left running, which a session also keeps among those that ended

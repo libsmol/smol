@@ -174,11 +174,12 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
 
         if let Some(goal) = &app.session.goal {
             let running = app.session.running();
-            let (color, state) = match (goal.state, running) {
-                (GoalState::Met, _) => (theme::GREEN, "met"),
-                (_, true) => (theme::PURPLE, "active"),
-                (GoalState::Waiting, false) => (theme::ORANGE, "waiting"),
-                (GoalState::Open, false) => (theme::YELLOW, "paused"),
+            let (color, state, reason) = match (&goal.state, running) {
+                (GoalState::Met, _) => (theme::GREEN, "met", None),
+                (_, true) => (theme::PURPLE, "active", None),
+                (GoalState::Waiting, false) => (theme::ORANGE, "waiting", None),
+                (GoalState::Blocked { reason }, false) => (theme::RED, "blocked", Some(reason)),
+                (GoalState::Open, false) => (theme::YELLOW, "paused", None),
             };
             let section = vec![Span::styled("Goal", HEADING)];
             let state = vec![Span::styled(state, Style::new().fg(color))];
@@ -188,7 +189,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             let condition = one_line(&goal.condition, &app.session.client.cwd);
             let condition = clipped(&condition, width);
             lines.push(Line::raw(condition));
-            if let Some(reason) = &goal.reason {
+            if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
                 let reason = one_line(reason, &app.session.client.cwd);
                 let reason = clipped(&reason, width);
                 lines.push(Line::styled(reason, DIM));

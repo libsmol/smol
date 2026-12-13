@@ -771,13 +771,19 @@ impl App {
             }
         }
 
-        // A goal waiting for programs goes on once they end, so its turn's end is no news yet
-        let goal = self.session.goal.as_ref();
-        let waiting = goal.is_some_and(|goal| goal.state == GoalState::Waiting);
+        let goal = self.session.goal.as_ref().map(|goal| &goal.state);
         // Worded before the queue runs, which may open another session
-        let said = match &ended {
-            Some(Outcome::Answered) if waiting => None,
-            Some(Outcome::Answered) => {
+        let said = match (&ended, goal) {
+            // A goal waiting for programs goes on once they end, so its turn's end is no news yet
+            (Some(Outcome::Answered), Some(GoalState::Waiting)) => None,
+            (Some(Outcome::Answered), Some(GoalState::Blocked { reason })) => {
+                let first = markdown::first_line(reason);
+                match first.is_empty() {
+                    true => Some("Blocked".to_owned()),
+                    false => Some(format!("Blocked: {first}")),
+                }
+            }
+            (Some(Outcome::Answered), _) => {
                 // A command may hold secrets, which notification centers keep
                 let first = match self.session.conversation.said() {
                     Said::Answer(answer) => markdown::first_line(&answer),
@@ -791,11 +797,11 @@ impl App {
                     false => Some(first),
                 }
             }
-            Some(Outcome::Failed(error)) => {
+            (Some(Outcome::Failed(error)), _) => {
                 let first = error.trim().lines().next().unwrap_or_default();
                 Some(format!("Failed: {first}"))
             }
-            Some(Outcome::Cancelled) | None => None,
+            (Some(Outcome::Cancelled) | None, _) => None,
         };
         let title = &self.session.title;
         let alerted = |said: String| {

@@ -3,13 +3,13 @@ use crate::history::MAX_TITLE_CHARS;
 use crate::model::{Media, MediaKind, Part};
 use crate::steps::{
     exit_code, AgentStep, Call, CallError, Content, DoneStep, Exit, MemoryStep, ReviewStep,
-    ShellStep, StepError, SummaryStep, TaskStep, Verdict, MAX_OBSERVATION_CHARS,
+    ShellStep, StepError, SummaryStep, TaskStep, MAX_OBSERVATION_CHARS,
 };
 use crate::utils::truncated;
 use crate::worker::host::Added;
 use crate::worker::{Function, Globals, Variable, MAX_PRINT_CHARS};
 use chrono::Utc;
-use reaper::wire::Program;
+use reaper::wire::{Program, Verdict};
 use std::env::consts::OS;
 use std::path::{Path, PathBuf};
 use worker::PYTHON_VERSION;
@@ -627,23 +627,22 @@ pub(crate) const RESTARTED: &str =
 /// Heads the goal's task, and its condition after a summary took the task in
 const GOAL_RULES: &str = "work until it's met. After each answer a reviewer judges it from this conversation alone, so print proof of each part. If you need something only the user can give, ask for it right away, and the goal waits for their reply.";
 
+const MET: &str = "A reviewer found the goal met";
 const NOT_MET: &str = "A reviewer found the goal not met yet. Keep working on it, or ask for what only the user can give.";
 const BLOCKED: &str = "A reviewer found the goal blocked, so it waits for the user";
 
 pub(crate) const DROPPED: &str = "[The user dropped the goal]";
 
-/// None for a met goal, which ends the turn without a word to the model
-pub(crate) fn reviewed(step: &ReviewStep) -> Option<String> {
+pub(crate) fn reviewed(step: &ReviewStep) -> String {
     let note = match step.verdict {
-        Verdict::Met => return None,
+        Verdict::Met => MET,
         Verdict::NotMet => NOT_MET,
         Verdict::Blocked => BLOCKED,
     };
-    let text = match step.reason.as_str() {
+    match step.reason.as_str() {
         "" => format!("[{note}]"),
         reason => format!("[{note}]\n<review>\n{reason}\n</review>"),
-    };
-    Some(text)
+    }
 }
 
 /// What a review starts with, which `judged` reads back
@@ -652,15 +651,6 @@ pub(crate) fn ruling(verdict: Verdict) -> &'static str {
         Verdict::Met => "met",
         Verdict::NotMet => "not met",
         Verdict::Blocked => "blocked",
-    }
-}
-
-/// A review as the transcript and the client show it
-pub(crate) fn ruled(step: &ReviewStep) -> String {
-    let ruling = ruling(step.verdict);
-    match step.reason.as_str() {
-        "" => ruling.to_owned(),
-        reason => format!("{ruling}\n{reason}"),
     }
 }
 
@@ -830,7 +820,11 @@ pub(crate) fn transcript(steps: &[&MemoryStep], max: usize) -> String {
                 continue;
             }
             MemoryStep::Review(review) => {
-                let ruled = ruled(review);
+                let ruling = ruling(review.verdict);
+                let ruled = match review.reason.as_str() {
+                    "" => ruling.to_owned(),
+                    reason => format!("{ruling}\n{reason}"),
+                };
                 let ruled = truncated(&ruled, max);
                 let entry = format!("[Review]\n{ruled}");
                 entries.push(entry);
@@ -910,7 +904,7 @@ A `<summary>` before the conversation covers the agent's earlier work; take a re
 
 # The reply
 
-Start with one of these on its own line, then give the reason:
+Start with one of these on its own line, then give the reason in the language of the `[Goal]` entry:
 - `{met}`: every part is met.
 - `{not_met}`: what is missing and what output would show it, without saying how to get it.
 - `{blocked}`: the goal can't be met as things stand, because it needs something only the user can give, contradicts itself, or the same gap stayed after repeated attempts without progress. Say what would unblock it.")
@@ -931,10 +925,10 @@ mod tests {
     use crate::config::Skill;
     use crate::model::MediaKind;
     use crate::prompt::{judged, system, SHOWN_IMAGES};
-    use crate::steps::Verdict;
     use crate::tools::mcp::Server;
     use crate::worker::host::{Added, Calling};
     use crate::worker::Function;
+    use reaper::wire::Verdict;
     use serde_json::{Map, Value};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;

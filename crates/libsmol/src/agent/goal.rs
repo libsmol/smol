@@ -2,8 +2,9 @@ use crate::agent::compact::{squeezed, transcript_budget};
 use crate::agent::{retry, text_reply, Event, Failure, Turn};
 use crate::model::{ChatMessage, Purpose};
 use crate::prompt;
-use crate::steps::{estimate, text_bytes, MemoryStep, ReviewStep, Verdict};
+use crate::steps::{estimate, text_bytes, MemoryStep, ReviewStep};
 use crate::Result;
+use reaper::wire::Verdict;
 use std::time::Instant;
 use tracing::info;
 

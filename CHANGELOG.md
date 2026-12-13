@@ -7,6 +7,31 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- The first request of a turn after a compaction that summarized the task at
+  work no longer misses the prompt cache. The summary's message dropped that
+  task once the next turn started, or the goal once a review found it met,
+  which changed the start of the conversation, so in a long session each such
+  turn sent hundreds of thousands of tokens uncached. It now keeps what was at
+  work when the summary was made.
+- The model is told when a review finds the goal met, where it heard nothing
+  and could keep working toward a finished goal in the next turn.
+- A goal a review found blocked shows as blocked in smol's sidebar, in red with
+  the reason, until the next turn starts, where it showed as paused like one
+  the user interrupted. A desktop notification of a turn that ends so says the
+  reason.
+- smol shows a review of the goal by its verdict, as `Goal met`, `Goal not met`
+  or `Goal blocked` in green, yellow or red, where it showed as a tool call
+  like the model's own work, and shows why a goal is blocked whole instead of
+  folded.
+- Reviews give their reason in the language of the goal, where one could come
+  in English for a goal written in another language.
+- ACP: `_smol/goal` gives a goal a review found blocked the state `blocked`,
+  which alone carries the `reason`. A finished review takes its verdict for its
+  title and carries it as `verdict` (`met`, `not_met` or `blocked`) in the
+  `_meta` of its tool call update, whose content is now only the reason.
+
 ## 0.17.0 - 2026-12-10
 
 - `:goal <condition>` keeps the model working past its answers until a review

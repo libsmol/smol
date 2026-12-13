@@ -6,14 +6,14 @@ use crate::model::{
 use crate::prompt;
 use crate::steps::{
     bytes, estimate, AgentMemory, AgentStep, Call, Content, DoneStep, MemoryStep, ReviewStep,
-    StepError, SummaryStep, TaskStep, Usage, Verdict,
+    StepError, SummaryStep, TaskStep, Usage,
 };
 use crate::tools::attach::{attach, Mention};
 use crate::utils::Interrupt;
 use crate::worker::host::{Added, Worker};
 use crate::worker::workplace::Workplace;
 use crate::{Error, Result};
-use reaper::wire::Program;
+use reaper::wire::{Program, Verdict};
 use std::fs;
 use std::future::Future;
 use std::path::Path;
@@ -925,7 +925,7 @@ pub(crate) mod tests {
         let MemoryStep::Review(review) = &memory.steps[2] else {
             panic!("{:?}", memory.steps);
         };
-        let told = prompt::reviewed(review).expect("told");
+        let told = prompt::reviewed(review);
         let requests = run.requests.lock().expect("requests");
         let last = requests[2].last().expect("message");
         assert_eq!(content(last), told);

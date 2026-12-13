@@ -6,6 +6,7 @@ use crate::tui::{joined, spinner, theme, Spans, ACCENT, BOLD, BORDER, DIM, RED, 
 use pulldown_cmark::Alignment;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use reaper::wire::Verdict;
 use std::env;
 use std::mem;
 use std::ops::Range;
@@ -88,6 +89,10 @@ const TOOL: Mark = Mark {
     first: "  ⚙ ",
     rest: "    ",
     style: Style::new().fg(theme::CYAN),
+};
+const REVIEW: Mark = Mark {
+    first: "  ⚑ ",
+    ..TOOL
 };
 const STEP_ERROR: Mark = Mark {
     first: "  ✗ ",
@@ -264,12 +269,22 @@ impl Render {
 
                 Item::Call(call) => {
                     let parts = call.parts();
-                    match parts.code {
-                        Some((language, code)) => {
+                    match (parts.code, call.verdict) {
+                        (Some((language, code)), _) => {
                             let lines = highlight::code(language, code);
                             self.fold(CODE, lines, CODE_HEAD, 0);
                         }
-                        None => self.wrap(TOOL, &call.title, DIM),
+                        (None, Some(verdict)) => {
+                            let color = match verdict {
+                                Verdict::Met => theme::GREEN,
+                                Verdict::NotMet => theme::YELLOW,
+                                Verdict::Blocked => theme::RED,
+                            };
+                            let style = Style::new().fg(color);
+                            let mark = Mark { style, ..REVIEW };
+                            self.wrap(mark, &call.title, style);
+                        }
+                        (None, None) => self.wrap(TOOL, &call.title, DIM),
                     }
                     for retry in &call.retries {
                         self.retry(retry);
@@ -305,6 +320,11 @@ impl Render {
                     for output in parts.outputs {
                         let mark = branch();
                         let output = output.trim_matches('\n');
+                        // Why a goal is blocked is for the user, who reads it whole
+                        if call.verdict == Some(Verdict::Blocked) {
+                            self.markdown(mark, output);
+                            continue;
+                        }
                         let lines = highlight::plain(output, Style::new());
                         self.fold(mark, lines, OUTPUT_HEAD, 0);
                     }

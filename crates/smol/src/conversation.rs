@@ -3,7 +3,7 @@ use agent_client_protocol_schema::v1::{
     ContentBlock, Meta, SessionUpdate, StopReason, ToolCallContent, ToolCallStatus,
 };
 use anyhow::Result;
-use reaper::wire::{Measured, Notice, BACKGROUND, ERROR, GOAL, SHELL, UPDATE};
+use reaper::wire::{Measured, Notice, Verdict, BACKGROUND, ERROR, GOAL, SHELL, UPDATE, VERDICT};
 use serde::Deserialize;
 use serde_json::Value;
 use std::mem;
@@ -544,7 +544,7 @@ pub(crate) struct Retry {
 }
 
 /// Code is in the first block and the error of a failed call in the last,
-/// while compaction calls have no code
+/// while compaction and review calls have no code
 #[derive(Debug)]
 pub(crate) struct Call {
     pub(crate) id: String,
@@ -552,8 +552,10 @@ pub(crate) struct Call {
     pub(crate) status: ToolCallStatus,
     pub(crate) content: Vec<String>,
     pub(crate) attachments: Vec<Attachment>,
-    /// Retries of the request that compaction makes
+    /// Retries of the request that compaction or a review makes
     pub(crate) retries: Vec<Retry>,
+    /// Only a finished review of the goal has one
+    pub(crate) verdict: Option<Verdict>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -627,6 +629,7 @@ impl Step {
                     content,
                     attachments,
                     retries: Vec::new(),
+                    verdict: None,
                 };
                 self.items.push(Item::Call(call));
             }
@@ -638,8 +641,15 @@ impl Step {
                     if let Some(status) = fields.status {
                         call.status = status;
                     }
+                    if let Some(title) = &fields.title {
+                        call.title = title.clone();
+                    }
                     if let Some(content) = &fields.content {
                         (call.content, call.attachments) = contents(content);
+                    }
+                    let meta = update.meta.as_ref();
+                    if let Some(verdict) = meta.and_then(|meta| meta.get(VERDICT)) {
+                        call.verdict = Verdict::deserialize(verdict).ok();
                     }
                 }
             }
@@ -755,9 +765,9 @@ fn fenced(text: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use crate::conversation::{Conversation, Entry, Outcome};
+    use crate::conversation::{Conversation, Entry, Item, Outcome, GOAL_COMMAND};
     use agent_client_protocol_schema::v1::SessionUpdate;
-    use reaper::wire::{BACKGROUND, UPDATE};
+    use reaper::wire::{Verdict, BACKGROUND, GOAL, UPDATE, VERDICT};
     use serde_json::json;
 
     fn chunk(text: &str, id: &str, marks: &[&str]) -> SessionUpdate {
@@ -821,5 +831,45 @@ mod tests {
         within.finish_turn(Outcome::Answered);
         assert_eq!(shown(&within), order);
         assert_eq!(within.stats.turns, 1);
+    }
+
+    /// A task marked as the goal shows as the command that set it,
+    /// and a review takes its title and verdict from the update that ends it
+    #[test]
+    fn goal_reviewed() {
+        let started = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call_1",
+            "title": "Review the goal",
+            "kind": "think",
+            "status": "in_progress",
+        });
+        let ended = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "call_1",
+            "title": "Goal blocked",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "Which café?"}}],
+            "_meta": {VERDICT: "blocked"},
+        });
+        let mut replayed = Conversation::default();
+        replayed.update(&chunk("Count the cafés", "task_1", &[GOAL]));
+        for update in [started, ended] {
+            let update: SessionUpdate = serde_json::from_value(update).expect("update");
+            replayed.update(&update);
+        }
+        replayed.finish_turn(Outcome::Answered);
+
+        let set = format!("task {GOAL_COMMAND} Count the cafés");
+        assert_eq!(shown(&replayed), [set]);
+        let mut entries = replayed.entries().iter().chain(replayed.held());
+        let Some(Entry::Step(step)) = entries.find(|entry| matches!(entry, Entry::Step(_))) else {
+            panic!("step");
+        };
+        let Some(Item::Call(call)) = step.items.first() else {
+            panic!("call");
+        };
+        assert_eq!(call.title, "Goal blocked");
+        assert_eq!(call.verdict, Some(Verdict::Blocked));
     }
 }
