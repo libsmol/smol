@@ -196,12 +196,16 @@ pub(crate) fn wave(column: usize) -> Color {
     Color::Rgb(r, g, b)
 }
 
+pub(crate) fn shimmer_step(started: Instant) -> usize {
+    let steps = started.elapsed().as_millis() / SHIMMER_EVERY.as_millis();
+    steps as usize
+}
+
 /// One span per grapheme, as ratatui drops a span of a zero-width character such as a joiner
-pub(crate) fn shimmer(text: &str, base: Style, started: Instant) -> Spans {
+pub(crate) fn shimmer(text: &str, base: Style, step: usize) -> Spans {
     let graphemes: Vec<&str> = text.graphemes(true).collect();
     let count = graphemes.len();
-    let steps = started.elapsed().as_millis() / SHIMMER_EVERY.as_millis();
-    let at = steps as usize % (count + SHIMMER_GAP);
+    let at = step % (count + SHIMMER_GAP);
 
     let mut spans = Vec::new();
     for (index, grapheme) in graphemes.into_iter().enumerate() {

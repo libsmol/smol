@@ -7,7 +7,7 @@ use crate::tui::picture::{self, Source};
 use crate::tui::render::Target;
 use crate::tui::select::{Point, Selection};
 use crate::tui::transcript::{Anchor, Transcript, Viewport};
-use crate::tui::{clipped, markdown};
+use crate::tui::{clipped, markdown, spinner, theme};
 use anyhow::Result;
 use chrono::{DateTime, Local};
 use ignore::WalkBuilder;
@@ -48,7 +48,7 @@ pub(crate) struct App {
     pub(crate) session: Session,
     desktop: Box<dyn Desktop>,
     pub(crate) transcript: Transcript,
-    pub(crate) queued: VecDeque<String>,
+    pub(crate) queued: VecDeque<Queued>,
     pub(crate) draft: Draft,
     history: History,
     pub(crate) choices: Vec<Choice>,
@@ -66,6 +66,7 @@ pub(crate) struct App {
     paths: HashMap<String, Vec<String>>,
     pub(crate) expanded: bool,
     pub(crate) animating: bool,
+    pub(crate) progress: Option<Progress>,
     drawn: Instant,
     pub(crate) viewport: Viewport,
     pub(crate) messages_area: Rect,
@@ -82,6 +83,19 @@ pub(crate) struct App {
     pub(crate) alert: Option<Alert>,
     pub(crate) quit: bool,
     dirty: bool,
+}
+
+pub(crate) struct Queued {
+    pub(crate) text: String,
+    pub(crate) preview: Option<(usize, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Progress {
+    pub(crate) spinner: char,
+    pub(crate) shimmer: usize,
+    pub(crate) seconds: u64,
+    pub(crate) retry: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +316,7 @@ impl App {
             paths: HashMap::new(),
             expanded: false,
             animating: false,
+            progress: None,
             drawn: Instant::now(),
             viewport: Viewport::default(),
             messages_area: Rect::default(),
@@ -327,11 +342,26 @@ impl App {
         }
         self.dirty |= self.transcript.outdated();
 
+        let progress = if let Some(run) = &self.session.run {
+            let started = run.step_started;
+            let left = self.session.conversation.retry_in();
+            let retry = left.map(|left| left.as_secs_f64().ceil() as u64);
+            Some(Progress {
+                spinner: spinner(started),
+                shimmer: theme::shimmer_step(started),
+                seconds: started.elapsed().as_secs(),
+                retry,
+            })
+        } else {
+            None
+        };
+        self.dirty |= self.progress != progress;
+        self.progress = progress;
+
         let animated = self.animating && self.drawn.elapsed() >= ANIMATE_EVERY;
         let scrolled = self.scroll_at.is_some_and(|at| at <= Instant::now());
-        let busy = self.session.run.is_some();
         let ticked = !self.session.programs.is_empty() && self.drawn.elapsed() >= TICK_EVERY;
-        let dirty = mem::take(&mut self.dirty) || busy || animated || scrolled || ticked;
+        let dirty = mem::take(&mut self.dirty) || animated || scrolled || ticked;
         if dirty {
             self.drawn = Instant::now();
         }
@@ -553,8 +583,8 @@ impl App {
                     }
                     // Must come before the history arm
                     (_, KeyCode::Up) if top && !self.queued.is_empty() => {
-                        if let Some(text) = self.queued.pop_back() {
-                            let mut text = self.draft.folded(text);
+                        if let Some(message) = self.queued.pop_back() {
+                            let mut text = self.draft.folded(message.text);
                             let draft = self.draft.whole();
                             if !draft.is_empty() {
                                 text = format!("{text}\n{draft}");
@@ -755,10 +785,14 @@ impl App {
                 // A command waits for the turn to end, and so does everything queued behind it
                 Output::Queued(asked) => {
                     let count = match self.session.running() {
-                        true => self.queued.iter().take_while(|text| plain(text)).count(),
+                        true => self
+                            .queued
+                            .iter()
+                            .take_while(|message| plain(&message.text))
+                            .count(),
                         false => 0,
                     };
-                    let texts = self.queued.drain(..count);
+                    let texts = self.queued.drain(..count).map(|message| message.text);
                     self.session.answer(asked, texts);
                 }
 
@@ -819,7 +853,7 @@ impl App {
                 let Some(next) = self.queued.pop_front() else {
                     break;
                 };
-                self.submit_text(&next);
+                self.submit_text(&next.text);
             }
         }
         // A task the queue started takes the programs that ended along with it
@@ -1219,7 +1253,10 @@ impl App {
         if self.session.run.is_none() {
             return self.submit_text(&text);
         }
-        self.queued.push_back(text);
+        self.queued.push_back(Queued {
+            text,
+            preview: None,
+        });
     }
 
     fn info(&mut self, text: impl Into<String>) {
@@ -1483,8 +1520,10 @@ mod tests {
     fn queue_joins_turn() {
         let mut app = app();
         app.submit_text("queue");
-        app.queued
-            .extend(["update", ":mcp", "later"].map(str::to_owned));
+        for text in ["update", ":mcp", "later"] {
+            app.draft.replace(text);
+            app.submit();
+        }
         settle(&mut app, |app| {
             app.queued.is_empty() && app.session.run.is_none()
         });

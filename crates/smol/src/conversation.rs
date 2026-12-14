@@ -251,9 +251,9 @@ impl Conversation {
 
     /// Returns true when a step ended
     pub(crate) fn update(&mut self, update: &SessionUpdate) -> bool {
-        self.revision += 1;
         // A retry notice is followed by a usage update that withdraws the estimate
         if !matches!(update, SessionUpdate::UsageUpdate(_)) {
+            self.revision += 1;
             self.retry_at = None;
         }
 
@@ -378,6 +378,7 @@ impl Conversation {
                 self.stats.steps += 1;
                 self.stats.tokens += stats.tokens.unwrap_or_default();
 
+                self.revision += 1;
                 let mut step = self.live.take().unwrap_or_default();
                 // A replayed turn has no stop reason, which leaves this as the only sign of an interrupt
                 step.interrupted = measured.interrupted;
@@ -781,6 +782,30 @@ mod tests {
             update["_meta"][mark] = json!(true);
         }
         serde_json::from_value(update).expect("update")
+    }
+
+    #[test]
+    fn usage_revision() {
+        let mut talk = Conversation::default();
+        talk.task("Count the cafés");
+        let revision = talk.revision();
+        let mut usage = json!({
+            "sessionUpdate": "usage_update",
+            "used": 128,
+            "size": 64000,
+            "_meta": { "estimatedOutput": 12 },
+        });
+
+        let estimate = serde_json::from_value(usage.clone()).expect("estimate");
+        assert!(!talk.update(&estimate));
+        assert_eq!(talk.stats().estimated, Some(12));
+        assert_eq!(talk.revision(), revision);
+
+        usage["_meta"] = json!({ "duration": 0.0 });
+        let ended = serde_json::from_value(usage).expect("ended");
+        assert!(talk.update(&ended));
+        assert_eq!(talk.stats().estimated, None);
+        assert_ne!(talk.revision(), revision);
     }
 
     fn shown(conversation: &Conversation) -> Vec<String> {

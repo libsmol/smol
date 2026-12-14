@@ -251,15 +251,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     app.messages_area = inner;
 
     let mut progress = Vec::new();
-    if let Some(run) = &app.session.run {
-        let started = run.step_started;
-        let elapsed = started.elapsed();
-        let tick = spinner(started);
-        let spinner = format!("  {tick} ");
-
+    if let (Some(run), Some(state)) = (&app.session.run, app.progress) {
+        let spinner = format!("  {} ", state.spinner);
+        let seconds = state.seconds;
         let writing = talk.writing();
-        let left = talk.retry_in();
-        let seconds = elapsed.as_secs();
         let estimated = match talk.stats().estimated {
             Some(tokens) => {
                 let tokens = kilo(tokens);
@@ -268,12 +263,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             None => String::new(),
         };
 
-        let label = match (run.interrupting, left, writing) {
+        let label = match (run.interrupting, state.retry, writing) {
             (true, _, _) => "interrupting…".to_owned(),
-            (false, Some(left), _) => {
-                let wait = left.as_secs_f64().ceil();
-                format!("retrying in {wait}s")
-            }
+            (false, Some(wait), _) => format!("retrying in {wait}s"),
             (false, None, _) if talk.shelling() => format!("running · {seconds}s"),
             (false, None, false) => format!("thinking · {seconds}s{estimated}"),
             (false, None, true) => format!("working · {seconds}s{estimated}"),
@@ -285,7 +277,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         }
         let italic = DIM.add_modifier(Modifier::ITALIC);
         let mut line = vec![Span::styled(spinner, ACCENT)];
-        for (text, style) in theme::shimmer(&label, italic, started) {
+        for (text, style) in theme::shimmer(&label, italic, state.shimmer) {
             line.push(Span::styled(text, style));
         }
         progress.push(Line::from(line));
@@ -347,21 +339,22 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         let width = usize::from(inner.width);
         let marks = "❯ ".width() + QUEUED.width();
         let room = width.saturating_sub(marks).max(1);
-        for message in &app.queued {
-            let message = message.trim();
-            let rows = wrap_ranges(message, room);
-            let first = rows
-                .first()
-                .map_or("", |(range, _)| &message[range.clone()]);
-            let first = match rows.len() > 1 {
-                true => {
-                    let marked = format!("{first}…");
-                    clipped(&marked, room)
-                }
-                false => first.to_owned(),
-            };
-            let text = format!("❯ {first}{QUEUED}");
-            queued.push(Line::styled(text, DIM));
+        for message in &mut app.queued {
+            message.preview.take_if(|(width, _)| *width != room);
+            let (_, preview) = message.preview.get_or_insert_with(|| {
+                let text = message.text.trim();
+                let rows = wrap_ranges(text, room);
+                let first = rows.first().map_or("", |(range, _)| &text[range.clone()]);
+                let first = match rows.len() > 1 {
+                    true => {
+                        let marked = format!("{first}…");
+                        clipped(&marked, room)
+                    }
+                    false => first.to_owned(),
+                };
+                (room, format!("❯ {first}{QUEUED}"))
+            });
+            queued.push(Line::styled(preview.as_str(), DIM));
         }
 
         let total = rows.len() + progress.len() + queued.len();

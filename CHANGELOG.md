@@ -7,6 +7,14 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## 0.17.3 - 2026-12-14
+
+- smol redraws while a turn runs only when its spinner, the shimmer on its
+  status, the seconds or a retry's countdown move on or what it shows changes,
+  where it redrew at every 30 ms poll. An estimate of the output alone no longer
+  counts as a change to the conversation, and each queued message keeps its
+  one-line preview until the width changes.
+
 ## 0.17.2 - 2026-12-14
 
 - A review can find the goal waiting for programs the code left running, which
