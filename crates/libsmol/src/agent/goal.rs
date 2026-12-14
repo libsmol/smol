@@ -9,23 +9,31 @@ use std::time::Instant;
 use tracing::info;
 
 impl Turn<'_> {
-    /// Reviews the open goal after an answer in a fresh request, giving None when no code ran and
-    /// nothing came in since its last review, which would judge the same, and when interrupted
+    /// Reviews the open goal after an answer in a fresh request, giving None when interrupted and
+    /// when the last review would judge the same: a blocked goal until the user writes, and any
+    /// other until code ran or something came in
     pub(crate) async fn review(&mut self) -> Result<Option<Verdict>> {
+        let mut moved = false;
         for step in self.memory.steps.iter().rev() {
             match step {
-                MemoryStep::Action(action) => {
-                    let ran = action.calls.iter().any(|call| call.result.is_some());
-                    if ran {
-                        break;
+                MemoryStep::Task(_) | MemoryStep::Update(_) => break,
+                MemoryStep::Review(review) => {
+                    if review.verdict == Verdict::Blocked || !moved {
+                        return Ok(None);
                     }
+                    break;
                 }
+                MemoryStep::Action(action) => {
+                    moved |= action.calls.iter().any(|call| call.result.is_some());
+                }
+                MemoryStep::Done(_) | MemoryStep::Shell(_) | MemoryStep::Dropped => moved = true,
                 MemoryStep::Restarted | MemoryStep::Summary(_) => {}
-                MemoryStep::Review(_) => return Ok(None),
-                _ => break,
             }
         }
 
+        // As last seen rather than probed, since one that ends during the review stays listed
+        // and still hands the goal a turn
+        let running = self.worker.running();
         let model = &*self.agent.model;
         let request = {
             let Some(goal) = self.memory.goal() else {
@@ -48,7 +56,7 @@ impl Turn<'_> {
             };
 
             let reviewer = prompt::reviewer();
-            let asked = prompt::review(summary, "");
+            let asked = prompt::review(summary, "", &running);
             let fixed = text_bytes(&reviewer) + text_bytes(&asked);
             let fixed = estimate(fixed);
             let output = model.max_tokens();
@@ -57,7 +65,7 @@ impl Turn<'_> {
                 None => u64::MAX,
             };
             let transcript = squeezed(&steps, budget);
-            let asked = prompt::review(summary, &transcript);
+            let asked = prompt::review(summary, &transcript, &running);
             [ChatMessage::System(reviewer), ChatMessage::user(asked)]
         };
 
@@ -86,7 +94,11 @@ impl Turn<'_> {
         // Covers the time spent waiting to retry
         usage.duration = started.elapsed().as_secs_f64();
 
-        let (verdict, reason) = prompt::judged(&reply);
+        let (mut verdict, reason) = prompt::judged(&reply);
+        // Nothing would hand the goal a turn
+        if verdict == Verdict::Waiting && running.is_empty() {
+            verdict = Verdict::NotMet;
+        }
         let review = ReviewStep {
             verdict,
             reason,

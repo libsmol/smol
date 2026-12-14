@@ -630,6 +630,7 @@ const GOAL_RULES: &str = "work until it's met. After each answer a reviewer judg
 const MET: &str = "A reviewer found the goal met";
 const NOT_MET: &str = "A reviewer found the goal not met yet. Keep working on it, or ask for what only the user can give.";
 const BLOCKED: &str = "A reviewer found the goal blocked, so it waits for the user";
+const WAITING: &str = "A reviewer found the goal waiting for programs still running, whose end hands you the next turn";
 
 pub(crate) const DROPPED: &str = "[The user dropped the goal]";
 
@@ -638,6 +639,7 @@ pub(crate) fn reviewed(step: &ReviewStep) -> String {
         Verdict::Met => MET,
         Verdict::NotMet => NOT_MET,
         Verdict::Blocked => BLOCKED,
+        Verdict::Waiting => WAITING,
     };
     match step.reason.as_str() {
         "" => format!("[{note}]"),
@@ -651,6 +653,7 @@ pub(crate) fn ruling(verdict: Verdict) -> &'static str {
         Verdict::Met => "met",
         Verdict::NotMet => "not met",
         Verdict::Blocked => "blocked",
+        Verdict::Waiting => "waiting",
     }
 }
 
@@ -661,7 +664,13 @@ pub(crate) fn judged(reply: &str) -> (Verdict, String) {
     let markup = |c: char| c.is_whitespace() || "*_`#>".contains(c);
     let separator = |c: char| c.is_whitespace() || "*_`:.,-—".contains(c);
     let start = reply.trim_start_matches(markup);
-    for verdict in [Verdict::Met, Verdict::NotMet, Verdict::Blocked] {
+    let verdicts = [
+        Verdict::Met,
+        Verdict::NotMet,
+        Verdict::Blocked,
+        Verdict::Waiting,
+    ];
+    for verdict in verdicts {
         let ruling = ruling(verdict);
         let head = start.get(..ruling.len());
         let rest = start.get(ruling.len()..).unwrap_or_default();
@@ -873,11 +882,14 @@ pub(crate) fn summary(transcript: &str, previous: Option<&str>, trailing: bool) 
     parts.join("\n\n")
 }
 
-/// Lists every label `transcript` writes for the steps from the goal's task on
+const STILL_RUNNING: &str = "Still running";
+
+/// Lists every label `transcript` writes for the steps from the goal's task on, and that `review` adds
 pub(crate) fn reviewer() -> String {
     let met = ruling(Verdict::Met);
     let not_met = ruling(Verdict::NotMet);
     let blocked = ruling(Verdict::Blocked);
+    let waiting = ruling(Verdict::Waiting);
     format!("You check whether an AI agent has met a goal the user set. You can't run anything, so you judge only from the conversation.
 
 # The conversation
@@ -892,6 +904,7 @@ Each entry starts with a label on a line of its own:
 - `[Shell]`: a command the user ran
 - `[Program done]`: programs the agent's code left running that ended, with their output
 - `[Review]`: an earlier review of the goal
+- `[{STILL_RUNNING}]`: last, the programs the agent's code left running that haven't ended
 
 A `<summary>` before the conversation covers the agent's earlier work; take a result it says output showed as shown.
 
@@ -907,12 +920,20 @@ A `<summary>` before the conversation covers the agent's earlier work; take a re
 Start with one of these on its own line, then give the reason in the language of the `[Goal]` entry:
 - `{met}`: every part is met.
 - `{not_met}`: what is missing and what output would show it, without saying how to get it.
-- `{blocked}`: the goal can't be met as things stand, because it needs something only the user can give, contradicts itself, or the same gap stayed after repeated attempts without progress. Say what would unblock it.")
+- `{blocked}`: the goal can't be met as things stand, because it needs something only the user can give, contradicts itself, or the same gap stayed after repeated attempts without progress. Say what would unblock it.
+- `{waiting}`: what is missing can only come from programs still running, which the agent waits for. Say what they should show.")
 }
 
 /// `summary` covers the work before the conversation, when the goal's task is among it
-pub(crate) fn review(summary: Option<&str>, transcript: &str) -> String {
-    let conversation = format!("<conversation>\n{transcript}\n</conversation>");
+pub(crate) fn review(summary: Option<&str>, transcript: &str, running: &[Program]) -> String {
+    let mut still = String::new();
+    if !running.is_empty() {
+        let mut lines = vec![format!("\n\n[{STILL_RUNNING}]")];
+        let listed = running.iter().map(program);
+        lines.extend(listed);
+        still = lines.join("\n");
+    }
+    let conversation = format!("<conversation>\n{transcript}{still}\n</conversation>");
     let Some(summary) = summary else {
         return conversation;
     };
@@ -1086,6 +1107,11 @@ mod tests {
                 "Metadata is missing",
             ),
             ("Résumé looks done", Verdict::NotMet, "Résumé looks done"),
+            (
+                "Waiting: the café build hasn't printed its count",
+                Verdict::Waiting,
+                "the café build hasn't printed its count",
+            ),
         ];
         for (reply, verdict, reason) in replies {
             let read = judged(reply);

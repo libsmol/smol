@@ -314,7 +314,6 @@ impl Session {
                     let ended = self.worker.ended().await;
                     let running = self.worker.running();
                     self.keeper.translator.programs(&running);
-                    self.keeper.translator.goal(&self.memory);
                     if let Some(mut done) = ended {
                         done.idle = true;
                         self.keeper.translator.ended(&done);
@@ -421,8 +420,6 @@ impl Session {
         // A turn that ends interrupted or failed never told the client what still runs
         let programs = self.worker.running();
         self.keeper.translator.programs(&programs);
-        // Before the reply, which the client takes as the turn's end
-        self.keeper.translator.goal(&self.memory);
 
         // A refused task stays out of the record and so must the title made from it
         let refused = matches!(answer, Err(Error::Refused(_)));

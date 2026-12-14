@@ -7,6 +7,24 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- A review can find the goal waiting for programs the code left running, which
+  ends the turn until they end and hand the goal the next. A model that
+  answered while a build ran was sent on by a not met review, checked on it,
+  answered again and was reviewed again, and in a session went on to wait in
+  its code for an hour. A review now sees the programs still running, and
+  waiting counts as not met when none runs.
+- A blocked goal is reviewed again only once the user writes, where each turn
+  that programs ending brought reviewed it again, alerting the user each time,
+  and smol shows it blocked until then.
+- smol's sidebar shows a goal waiting only when a review found it so, where an
+  open goal showed as waiting whenever any program ran, as a server left
+  running for good, and a turn that ended so alerted no one.
+- ACP: reviews have the verdict `waiting`, and `_smol/goal` derives `waiting`
+  from it. Sessions with a waiting review can't be opened by libsmol 0.17.1 and
+  earlier.
+
 ## 0.17.1 - 2026-12-13
 
 - The first request of a turn after a compaction that summarized the task at

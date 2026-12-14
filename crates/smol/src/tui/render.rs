@@ -279,6 +279,7 @@ impl Render {
                                 Verdict::Met => theme::GREEN,
                                 Verdict::NotMet => theme::YELLOW,
                                 Verdict::Blocked => theme::RED,
+                                Verdict::Waiting => theme::ORANGE,
                             };
                             let style = Style::new().fg(color);
                             let mark = Mark { style, ..REVIEW };

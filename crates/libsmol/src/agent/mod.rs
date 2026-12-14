@@ -897,7 +897,7 @@ pub(crate) mod tests {
         assert_eq!(requests.len(), 3, "{requests:?}");
         let steps: Vec<&MemoryStep> = memory.steps[..3].iter().collect();
         let transcript = prompt::transcript(&steps, usize::MAX);
-        let asked = prompt::review(None, &transcript);
+        let asked = prompt::review(None, &transcript, &[]);
         let sent: Vec<String> = requests[2].iter().map(content).collect();
         assert_eq!(sent, [prompt::reviewer(), asked]);
     }
@@ -952,12 +952,14 @@ pub(crate) mod tests {
         assert_eq!(requests.len(), 3, "{requests:?}");
     }
 
-    /// A blocked goal waits for the user, whose next message takes it up again
+    /// A blocked goal waits for the user, unreviewed through the turns programs that ended bring,
+    /// and their next message takes it up again
     #[test]
     fn goal_blocked() {
         let replies = vec![
             Ok(reply("Which café?")),
             Ok(reply("blocked\nwhich café is meant")),
+            Ok(reply("Still waiting for the café's name")),
             Ok(reply("Café Zoë has 3 tables")),
             Ok(reply("met")),
         ];
@@ -968,10 +970,45 @@ pub(crate) mod tests {
         assert_eq!(answer.as_deref(), Some("Which café?"));
         assert_eq!(kinds(&memory), ["goal", "answer", "blocked"]);
 
+        let done = DoneStep {
+            idle: true,
+            ..DoneStep::default()
+        };
+        memory.steps.push(MemoryStep::Done(done));
+        let tested = &mut *run.agent;
+        let probe = &mut tested.probe;
+        let running = tested
+            .agent
+            .run(&mut tested.worker, &[], &mut memory, None, probe);
+        block_on(running).expect("run");
+        let expected = ["goal", "answer", "blocked", "done", "answer"];
+        assert_eq!(kinds(&memory), expected);
+
         let answer = run.agent.turn(&mut memory, "Café Zoë").expect("run");
         assert_eq!(answer.as_deref(), Some("Café Zoë has 3 tables"));
-        let expected = ["goal", "answer", "blocked", "task", "answer", "met"];
+        let expected = [
+            "goal", "answer", "blocked", "done", "answer", "task", "answer", "met",
+        ];
         assert_eq!(kinds(&memory), expected);
+    }
+
+    /// A review that finds the goal waiting while no program runs counts as not met,
+    /// as nothing would hand the goal a turn
+    #[test]
+    fn waiting_needs_programs() {
+        let replies = vec![
+            Ok(reply("Counted the cafés")),
+            Ok(reply("waiting\nthe café count isn't printed")),
+            Ok(reply("Printed nothing more")),
+        ];
+        let mut run = recorded(replies, None, Box::new(|_| {}));
+        let mut memory = AgentMemory::default();
+        let answer = run
+            .agent
+            .pursue(&mut memory, "Count the cafés")
+            .expect("run");
+        assert_eq!(answer.as_deref(), Some("Printed nothing more"));
+        assert_eq!(kinds(&memory), ["goal", "answer", "not met", "answer"]);
     }
 
     /// A goal set while another is open drops it, which the model hears before the new goal
@@ -1005,17 +1042,17 @@ pub(crate) mod tests {
         assert_eq!(sent[sent.len() - 1], ChatMessage::User(parts));
     }
 
-    /// A goal whose turn ends while programs the code left running still run
-    /// goes on in the turn that takes them up once they end
+    /// A review that finds the goal waiting for the programs still running, which it sees listed,
+    /// ends the turn, and the turn that takes them up once they end goes on with the goal, also
+    /// when they end before the turn does
     #[test]
     fn goal_waits() {
         let code = "import subprocess, sys\n\
-            timer = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])";
+            timer = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(1)'])";
         let replies = vec![
             Ok(called(code)),
             Ok(reply("The café timer runs")),
-            Ok(reply("not met\n- the timer hasn't rung")),
-            Ok(reply("Waiting for the café timer")),
+            Ok(reply("waiting\nthe timer hasn't rung")),
             Ok(reply("The café timer rang")),
             Ok(reply("met")),
         ];
@@ -1025,12 +1062,24 @@ pub(crate) mod tests {
             .agent
             .pursue(&mut memory, "Run the café timer")
             .expect("run");
-        assert_eq!(answer.as_deref(), Some("Waiting for the café timer"));
-        let expected = ["goal", "code", "answer", "not met", "answer"];
-        assert_eq!(kinds(&memory), expected);
+        assert_eq!(answer.as_deref(), Some("The café timer runs"));
+        assert_eq!(kinds(&memory), ["goal", "code", "answer", "waiting"]);
 
+        let programs = run.agent.worker.running();
+        assert_eq!(programs.len(), 1, "{programs:?}");
+        let steps: Vec<&MemoryStep> = memory.steps[..3].iter().collect();
+        let transcript = prompt::transcript(&steps, usize::MAX);
+        let asked = prompt::review(None, &transcript, &programs);
+        let sent = {
+            let requests = run.requests.lock().expect("requests");
+            content(&requests[2][1])
+        };
+        assert_eq!(sent, asked);
+
+        // One that ended during the review stays listed until taken, so the turn still comes
         let tested = &mut *run.agent;
         block_on(tested.worker.ending());
+        assert_eq!(tested.worker.running(), programs);
         let ended = tested.worker.ended();
         let done = block_on(ended).expect("ended");
         let done = DoneStep { idle: true, ..done };
@@ -1041,9 +1090,7 @@ pub(crate) mod tests {
             .run(&mut tested.worker, &[], &mut memory, None, probe);
         let answer = block_on(running).expect("run");
         assert_eq!(answer.as_deref(), Some("The café timer rang"));
-        let expected = [
-            "goal", "code", "answer", "not met", "answer", "done", "answer", "met",
-        ];
+        let expected = ["goal", "code", "answer", "waiting", "done", "answer", "met"];
         assert_eq!(kinds(&memory), expected);
     }
 }

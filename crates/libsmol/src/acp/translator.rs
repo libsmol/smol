@@ -197,33 +197,37 @@ impl Translator {
         }
     }
 
-    /// Tells the client only of a change, taking the programs it last heard of as still running
+    /// Tells the client only of a change
     pub(crate) fn goal(&mut self, memory: &AgentMemory) {
         let goal = match memory.goal() {
             Some(goal) => {
-                // The last review stands until a turn starts, also past a command the user ran
+                // The last review stands until a turn starts, and a blocked one until the user
+                // writes, also past a command they ran
                 let mut ruled = None;
+                let mut started = false;
                 for step in memory.steps.iter().rev() {
-                    if let MemoryStep::Review(review) = step {
-                        ruled = Some(review);
-                        break;
-                    }
-                    if step.starts_turn() {
-                        break;
+                    match step {
+                        MemoryStep::Review(review) => {
+                            ruled = Some(review);
+                            break;
+                        }
+                        MemoryStep::Task(_) | MemoryStep::Update(_) => break,
+                        _ => started |= step.starts_turn(),
                     }
                 }
 
-                let running = !self.programs.is_empty();
-                let state = match (goal.open(), ruled) {
-                    (false, Some(_)) => Some(GoalState::Met),
-                    // A met goal leaves once a turn starts
-                    (false, None) => None,
-                    (true, Some(review)) if review.verdict == Verdict::Blocked => {
+                let state = match (ruled, started) {
+                    (Some(review), _) if review.verdict == Verdict::Blocked => {
                         let reason = review.reason.clone();
                         Some(GoalState::Blocked { reason })
                     }
-                    (true, _) if running => Some(GoalState::Waiting),
-                    (true, _) => Some(GoalState::Open),
+                    (Some(review), false) if review.verdict == Verdict::Waiting => {
+                        Some(GoalState::Waiting)
+                    }
+                    (Some(review), false) if review.verdict == Verdict::Met => Some(GoalState::Met),
+                    // A met goal leaves once a turn starts
+                    _ if !goal.open() => None,
+                    _ => Some(GoalState::Open),
                 };
                 let condition = goal.task.text.clone();
                 state.map(|state| Goal { condition, state })
@@ -576,6 +580,7 @@ impl Translator {
                     Verdict::Met => "Goal met",
                     Verdict::NotMet => "Goal not met",
                     Verdict::Blocked => "Goal blocked",
+                    Verdict::Waiting => "Goal waiting",
                 };
                 update.fields.title = Some(title.to_owned());
                 let verdict = (VERDICT.to_owned(), json!(review.verdict));
@@ -817,9 +822,9 @@ mod tests {
         assert_eq!(replayed[1..], shown(&live));
     }
 
-    /// An open goal waits for the programs still running, unless a review found it blocked,
-    /// which has it wait for the user until a turn starts, also past a command they ran,
-    /// and a met goal shows until a turn starts
+    /// The goal waits for the programs still running only while a review found it so, and a
+    /// blocked goal for the user until they write, also past turns programs that ended bring and a
+    /// command they ran, while a met goal shows until a turn starts
     #[test]
     fn goal_states() {
         let (mut translator, mut sent) = translator(1000);
@@ -828,43 +833,52 @@ mod tests {
             goal: true,
             ..asked(condition)
         };
-        let blocked = ReviewStep {
-            verdict: Verdict::Blocked,
-            reason: "needs the café key".to_owned(),
-            usage: Usage::default(),
+        let ruled = |verdict, reason: &str| {
+            let review = ReviewStep {
+                verdict,
+                reason: reason.to_owned(),
+                usage: Usage::default(),
+            };
+            MemoryStep::Review(review)
+        };
+        let handed = || {
+            let done = DoneStep {
+                idle: true,
+                ..DoneStep::default()
+            };
+            MemoryStep::Done(done)
         };
         let server = Program {
             pid: 1,
             command: "python serve.py".to_owned(),
         };
-
-        let mut memory = AgentMemory {
-            steps: vec![MemoryStep::Task(goal)],
-        };
-        translator.goal(&memory);
-        translator.programs(&[server]);
-        translator.goal(&memory);
-        memory.steps.push(MemoryStep::Review(blocked));
-        translator.goal(&memory);
         let ran = ShellStep {
             command: "ls".to_owned(),
             shell: "sh".to_owned(),
             output: "café.py".to_owned(),
             end: Exit::Exited(0),
         };
-        memory.steps.push(MemoryStep::Shell(ran));
-        translator.goal(&memory);
-        memory.steps.push(MemoryStep::Task(asked("It's Café Zoë")));
-        translator.goal(&memory);
-        let met = ReviewStep {
-            verdict: Verdict::Met,
-            reason: String::new(),
-            usage: Usage::default(),
+
+        let mut memory = AgentMemory {
+            steps: vec![MemoryStep::Task(goal)],
         };
-        memory.steps.push(MemoryStep::Review(met));
+        translator.programs(&[server]);
+        let steps = [
+            ruled(Verdict::NotMet, "the naïve test fails"),
+            ruled(Verdict::Waiting, "the café build runs"),
+            handed(),
+            ruled(Verdict::Blocked, "needs the café key"),
+            handed(),
+            MemoryStep::Shell(ran),
+            MemoryStep::Task(asked("It's Café Zoë")),
+            ruled(Verdict::Met, ""),
+            MemoryStep::Task(asked("Thanks")),
+        ];
         translator.goal(&memory);
-        memory.steps.push(MemoryStep::Task(asked("Thanks")));
-        translator.goal(&memory);
+        for step in steps {
+            memory.steps.push(step);
+            translator.goal(&memory);
+        }
 
         let told: Vec<Value> = drained(&mut sent)
             .into_iter()
@@ -874,8 +888,9 @@ mod tests {
         let expected = [
             json!({ "condition": condition, "state": "open" }),
             json!({ "condition": condition, "state": "waiting" }),
+            json!({ "condition": condition, "state": "open" }),
             json!({ "condition": condition, "state": "blocked", "reason": "needs the café key" }),
-            json!({ "condition": condition, "state": "waiting" }),
+            json!({ "condition": condition, "state": "open" }),
             json!({ "condition": condition, "state": "met" }),
             Value::Null,
         ];

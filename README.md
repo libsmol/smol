@@ -178,14 +178,15 @@ Run `smol` in the directory you want to work in, then type a task.
   condition is met. After each answer a fresh request to the same model reviews
   the conversation against the condition: met ends the turn, not met sends the
   model on with what is missing, and blocked, for a goal that needs something
-  only you can give, can't be met or stays stuck, stops and waits for you. An
-  answer with nothing new since the last review ends the turn unreviewed, and
-  programs the code left running that still run then hand the goal a turn once
-  they end. Any message you send continues the goal, `Esc` pauses it and
-  `:goal clear` drops it. Each review shows in the conversation by its verdict,
-  and the sidebar shows the goal, its state and why it is blocked, and a met
-  goal until your next message. The review sees only the conversation, so a
-  condition that names its proof, such as "`pytest -q` exits 0 and nothing in
+  only you can give, can't be met or stays stuck, stops and waits for you, and
+  waiting, for programs the code left running that still run, ends the turn
+  until they end and hand the goal the next. An answer with nothing new since
+  the last review ends the turn unreviewed, and a blocked goal is reviewed again
+  only once you write. Any message you send continues the goal, `Esc` pauses it
+  and `:goal clear` drops it. Each review shows in the conversation by its
+  verdict, and the sidebar shows the goal, its state and why it is blocked, and
+  a met goal until your next message. The review sees only the conversation, so
+  a condition that names its proof, such as "`pytest -q` exits 0 and nothing in
   tests/ changes", is judged more reliably; it can't tell that a test was
   edited to pass.
 - Paths written as `@path` are attached to the message.

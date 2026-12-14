@@ -108,9 +108,10 @@ pub struct Goal {
 pub enum GoalState {
     /// Worked on while a turn runs, and waiting for the user otherwise
     Open,
-    /// Programs the code left running still run, which hand it a turn once they end
+    /// The last review found it waiting for programs still running, which hand it a turn once
+    /// they end, until that turn starts
     Waiting,
-    /// The last review found it can't be met without the user, who learns why
+    /// The last review found it can't be met without the user, who learns why, until they write
     Blocked { reason: String },
     /// Until the next turn starts
     Met,
@@ -123,6 +124,7 @@ pub enum Verdict {
     Met,
     NotMet,
     Blocked,
+    Waiting,
 }
 
 /// A program the code left running, which a session also keeps among those that ended
