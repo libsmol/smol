@@ -7,6 +7,16 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## 0.17.4 - 2026-12-14
+
+- Pictures drawn as Kitty images show again after the window changes size.
+  Resizing clears the screen, which in Ghostty drops every Kitty image and
+  placement, but smol took the terminal to still hold the ones it had sent, so
+  pictures it had shown before, as those Ctrl+O expands, stayed blank until the
+  session was opened again. smol now sends the ones on screen again after any
+  clear, also on the terminal smol web runs in. Clearing the screen from the
+  terminal itself, as Cmd+K in Ghostty, still drops them unseen.
+
 ## 0.17.3 - 2026-12-14
 
 - smol redraws while a turn runs only when its spinner, the shimmer on its

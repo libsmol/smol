@@ -17,6 +17,7 @@ use ratatui::crossterm::terminal::{
     self, BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen,
     LeaveAlternateScreen,
 };
+use ratatui::layout::Rect;
 use ratatui::Terminal;
 use std::cell::Cell;
 use std::env;
@@ -51,6 +52,8 @@ pub(crate) struct Screen {
     focused: bool,
     /// When events were last read
     listened: Instant,
+    /// What the last frame covered
+    area: Rect,
 }
 
 impl Screen {
@@ -107,6 +110,7 @@ impl Screen {
             notifier,
             focused: true,
             listened: Instant::now(),
+            area: Rect::default(),
         })
     }
 
@@ -139,7 +143,7 @@ impl Host for Screen {
         }
 
         execute!(stdout(), BeginSynchronizedUpdate)?;
-        self.terminal.draw(|frame| {
+        let drawn = self.terminal.draw(|frame| {
             ui::draw(frame, app);
             if !self.truecolor {
                 for cell in &mut frame.buffer_mut().content {
@@ -147,6 +151,12 @@ impl Host for Screen {
                 }
             }
         })?;
+        // ratatui clears the screen before drawing at a new size
+        let area = drawn.area;
+        if area != self.area {
+            self.area = area;
+            picture::cleared();
+        }
         execute!(stdout(), EndSynchronizedUpdate)?;
         Ok(())
     }

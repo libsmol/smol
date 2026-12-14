@@ -373,6 +373,7 @@ impl Mirror {
         execute!(stdout(), BeginSynchronizedUpdate)?;
         if changes.cleared {
             backend.clear_region(ClearType::All)?;
+            picture::cleared();
         }
 
         let size = self.device.size.unwrap_or(FIRST_SIZE);

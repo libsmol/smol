@@ -587,6 +587,20 @@ fn blended(pixel: &Rgba<u8>) -> Color {
     )
 }
 
+/// A screen the terminal cleared took its Kitty images and placements along, as Ghostty drops
+/// them, so the next sends give it those on screen again
+pub(crate) fn cleared() {
+    let shared = STORE.with(Arc::clone);
+    let mut store = shared.lock().expect("pictures");
+    let Store { images, placed, .. } = &mut *store;
+    for (_, shown) in images.values_mut() {
+        *shown = None;
+    }
+    for (_, sent) in placed.values_mut() {
+        *sent = false;
+    }
+}
+
 /// Deletes the Kitty images the terminal no longer needs, sends it the first one on screen
 /// it lacks, and a placement for every size the ones it holds were drawn at, which their
 /// placeholders then show
@@ -718,6 +732,39 @@ mod tests {
     fn devices_refused() {
         assert_eq!(read(Path::new("/dev/zero")), None);
         assert_eq!(read(Path::new("/dev")), None);
+    }
+
+    /// A screen the terminal cleared took its images and placements along, so the ones on screen
+    /// go again, once
+    #[test]
+    fn cleared_sent() {
+        let source = Source::File(PathBuf::from("/café/naïve.png"));
+        let picture = Picture {
+            natural: (64, 32),
+            look: Look::Png(b"png".to_vec()),
+            bytes: None,
+            format: ImageFormat::Png,
+        };
+        let picture = Arc::new(picture);
+        STORE.with(|store| {
+            let mut store = store.lock().expect("pictures");
+            let ready = (Load::Ready(Arc::clone(&picture)), None);
+            store.states.insert(source.clone(), ready);
+        });
+        drawn(&source, &picture, 80);
+
+        let visible = [source];
+        let sent = || {
+            let mut out = Vec::new();
+            send(&mut out, &visible).expect("send");
+            let out = String::from_utf8(out).expect("utf-8");
+            (out.matches("a=t,").count(), out.matches("a=p,").count())
+        };
+        assert_eq!(sent(), (1, 1));
+        assert_eq!(sent(), (0, 0));
+        cleared();
+        assert_eq!(sent(), (1, 1));
+        assert_eq!(sent(), (0, 0));
     }
 
     /// The feature query's answer decides, and without one only the graphics query and a listed
