@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.17.5 - 2026-12-16
 
 - A review finds the goal waiting whenever what is missing has to wait for the
   programs still running, also a release to run and a report to write once a
