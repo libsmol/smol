@@ -920,8 +920,8 @@ A `<summary>` before the conversation covers the agent's earlier work; take a re
 Start with one of these on its own line, then give the reason in the language of the `[Goal]` entry:
 - `{met}`: every part is met.
 - `{not_met}`: what is missing and what output would show it, without saying how to get it.
-- `{blocked}`: the goal can't be met as things stand, because it needs something only the user can give, contradicts itself, or the same gap stayed after repeated attempts without progress. Say what would unblock it.
-- `{waiting}`: what is missing can only come from programs still running, which the agent waits for. Say what they should show.")
+- `{blocked}`: it needs something only the user can give, contradicts itself, or the same gap stays after repeated attempts.
+- `{waiting}`: what is missing has to wait for programs still running.")
 }
 
 /// `summary` covers the work before the conversation, when the goal's task is among it
