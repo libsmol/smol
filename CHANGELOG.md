@@ -13,6 +13,12 @@ but their files stay in `~/.smol/projects` untouched.
   programs still running, also a release to run and a report to write once a
   build checks out. It found such a goal not met, which sent the model on to
   check on the build and be reviewed again, four times in a session.
+- `ctrl+v` pastes an image the clipboard holds only as TIFF, as WeChat's
+  screenshots and other macOS apps leave it, also through a terminal that
+  speaks OSC 5522, such as Ghostty when smol runs over SSH or in a VM. smol
+  asked such a terminal only for PNG, JPEG, GIF or WebP and said the clipboard
+  held no image; it now takes TIFF when none of those is there and pastes it as
+  PNG, as it already did with the clipboard of its own machine.
 
 ## 0.17.4 - 2026-12-14
 

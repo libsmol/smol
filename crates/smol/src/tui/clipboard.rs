@@ -43,13 +43,16 @@ pub(crate) fn system() -> Option<Result<Vec<u8>, String>> {
     let Some(pixels) = RgbaImage::from_raw(width, height, bytes) else {
         return Some(Err(UNREADABLE.to_owned()));
     };
+    Some(png(&pixels))
+}
+
+fn png(pixels: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut png = Cursor::new(Vec::new());
     let written = pixels.write_to(&mut png, ImageFormat::Png);
-    let encoded = match written {
+    match written {
         Ok(()) => Ok(png.into_inner()),
         Err(e) => Err(format!("clipboard: {e}")),
-    };
-    Some(encoded)
+    }
 }
 
 /// Windows hands smol console events, not the terminal's bytes, so no reply can be read
@@ -64,11 +67,12 @@ mod terminal {
 #[cfg(unix)]
 mod terminal {
     use crate::chat::IMAGE_FORMATS;
-    use crate::tui::clipboard::{NO_IMAGE, UNREADABLE};
+    use crate::tui::clipboard::{png, NO_IMAGE, UNREADABLE};
     use crate::tui::tty::{self, Tty, REPLY_WAIT};
     use crate::tui::{answers, multiplexed};
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
+    use image::ImageFormat;
     use reaper::cause;
     use std::collections::VecDeque;
     use std::io;
@@ -197,10 +201,13 @@ mod terminal {
         let listed = answer(".")?;
         let listed = String::from_utf8_lossy(&listed);
         let offered: Vec<&str> = listed.split_whitespace().collect();
-        let types = IMAGE_FORMATS.map(|format| format.to_mime_type());
-        let Some(mime) = types.into_iter().find(|mime| offered.contains(mime)) else {
+        // macOS apps such as WeChat copy images only as TIFF, which smol pastes as PNG
+        let mut formats = IMAGE_FORMATS.into_iter().chain([ImageFormat::Tiff]);
+        let found = formats.find(|format| offered.contains(&format.to_mime_type()));
+        let Some(format) = found else {
             return Err(NO_IMAGE.to_owned());
         };
+        let mime = format.to_mime_type();
 
         let made = || {
             let mut bytes = [0; 16];
@@ -213,11 +220,19 @@ mod terminal {
         let asked = format!("\x1b]5522;type=read:name={NAME}:pw={password};{encoded}\x1b\\");
         send(&asked).map_err(failed)?;
         let image = answer(mime)?;
-
-        match image.is_empty() {
-            true => Err(NO_IMAGE.to_owned()),
-            false => Ok(Some(image)),
+        if image.is_empty() {
+            return Err(NO_IMAGE.to_owned());
         }
+        if IMAGE_FORMATS.contains(&format) {
+            return Ok(Some(image));
+        }
+
+        let decoded = image::load_from_memory_with_format(&image, format);
+        let Ok(decoded) = decoded else {
+            return Err(UNREADABLE.to_owned());
+        };
+        let pixels = decoded.to_rgba8();
+        png(&pixels).map(Some)
     }
 
     /// Takes the replies complete in `buffer`, and keeps only what may begin the next one
@@ -275,7 +290,8 @@ mod terminal {
         use crate::tui::clipboard::NO_IMAGE;
         use base64::engine::general_purpose::STANDARD;
         use base64::Engine;
-        use std::io;
+        use image::{ImageFormat, Rgba, RgbaImage};
+        use std::io::{self, Cursor};
         use std::thread;
         use std::time::Duration;
 
@@ -343,6 +359,27 @@ mod terminal {
                 let mime = STANDARD.encode("image/png");
                 assert!(sent[2].ends_with(&format!(";{mime}\x1b\\")), "{sent:?}");
             }
+        }
+
+        /// A TIFF-only clipboard, as WeChat leaves one, is read and pasted as PNG
+        #[test]
+        fn tiff_converted() {
+            let pixels =
+                RgbaImage::from_fn(3, 2, |x, y| Rgba([x as u8 * 80, y as u8 * 120, 7, 255]));
+            let mut tiff = Cursor::new(Vec::new());
+            pixels.write_to(&mut tiff, ImageFormat::Tiff).expect("tiff");
+            let tiff = tiff.into_inner();
+            let mut answers = listed("text/plain image/tiff");
+            answers.push(read("OK", "", b""));
+            answers.push(read("DATA", "image/tiff", &tiff));
+            answers.push(read("DONE", "", b""));
+
+            let (image, sent) = exchange(&answers, false);
+            let image = image.expect("read").expect("image");
+            let decoded = image::load_from_memory_with_format(&image, ImageFormat::Png);
+            assert_eq!(decoded.expect("png").to_rgba8(), pixels);
+            let mime = STANDARD.encode("image/tiff");
+            assert!(sent[2].ends_with(&format!(";{mime}\x1b\\")), "{sent:?}");
         }
 
         #[test]
