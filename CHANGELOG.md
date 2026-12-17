@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.17.7 - 2026-12-17
 
 - Compaction asks for the summary in the next step's request with the
   instruction after it, as Claude Code and Codex do, so the prompt cache serves
