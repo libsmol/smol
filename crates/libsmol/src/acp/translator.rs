@@ -837,6 +837,7 @@ mod tests {
             let review = ReviewStep {
                 verdict,
                 reason: reason.to_owned(),
+                running: Vec::new(),
                 usage: Usage::default(),
             };
             MemoryStep::Review(review)

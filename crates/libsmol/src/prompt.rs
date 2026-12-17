@@ -647,6 +647,15 @@ pub(crate) fn reviewed(step: &ReviewStep) -> String {
     }
 }
 
+/// A review as the reviewer would have replied it
+pub(crate) fn ruled(review: &ReviewStep) -> String {
+    let ruling = ruling(review.verdict);
+    match review.reason.as_str() {
+        "" => ruling.to_owned(),
+        reason => format!("{ruling}\n{reason}"),
+    }
+}
+
 /// What a review starts with, which `judged` reads back
 pub(crate) fn ruling(verdict: Verdict) -> &'static str {
     match verdict {
@@ -829,11 +838,7 @@ pub(crate) fn transcript(steps: &[&MemoryStep], max: usize) -> String {
                 continue;
             }
             MemoryStep::Review(review) => {
-                let ruling = ruling(review.verdict);
-                let ruled = match review.reason.as_str() {
-                    "" => ruling.to_owned(),
-                    reason => format!("{ruling}\n{reason}"),
-                };
+                let ruled = ruled(review);
                 let ruled = truncated(&ruled, max);
                 let entry = format!("[Review]\n{ruled}");
                 entries.push(entry);
@@ -884,7 +889,8 @@ pub(crate) fn summary(transcript: &str, previous: Option<&str>, trailing: bool) 
 
 const STILL_RUNNING: &str = "Still running";
 
-/// Lists every label `transcript` writes for the steps from the goal's task on, and that `review` adds
+/// Lists every label `transcript` writes for the steps from the goal's task on but reviews, which
+/// come between the parts of the conversation, and that `review` adds
 pub(crate) fn reviewer() -> String {
     let met = ruling(Verdict::Met);
     let not_met = ruling(Verdict::NotMet);
@@ -894,7 +900,7 @@ pub(crate) fn reviewer() -> String {
 
 # The conversation
 
-Each entry starts with a label on a line of its own:
+It comes in parts, each in `<conversation>` tags and going on from where the one before ended, with your earlier reviews between them. Each entry starts with a label on a line of its own:
 - `[Goal]`: the goal, with any attached files in tags such as `<file>`
 - `[Task]` and `[Task update]`: what the user said since, which can add to the goal or answer the agent
 - `[Agent]`: the agent's message, which can claim more than the output shows
@@ -903,10 +909,9 @@ Each entry starts with a label on a line of its own:
 - `[Error]`: what failed
 - `[Shell]`: a command the user ran
 - `[Program done]`: programs the agent's code left running that ended, with their output
-- `[Review]`: an earlier review of the goal
-- `[{STILL_RUNNING}]`: last, the programs the agent's code left running that haven't ended
+- `[{STILL_RUNNING}]`: last in a part, the programs the agent's code left running that hadn't ended by then
 
-A `<summary>` before the conversation covers the agent's earlier work; take a result it says output showed as shown.
+A `<summary>` before the first part covers the agent's earlier work; take a result it says output showed as shown.
 
 # Rules
 
@@ -924,7 +929,8 @@ Start with one of these on its own line, then give the reason in the language of
 - `{waiting}`: what is missing has to wait for programs still running.")
 }
 
-/// `summary` covers the work before the conversation, when the goal's task is among it
+/// One part of the conversation with what still ran at its end, led in the first part by `summary`
+/// when it took in the goal's task
 pub(crate) fn review(summary: Option<&str>, transcript: &str, running: &[Program]) -> String {
     let mut still = String::new();
     if !running.is_empty() {

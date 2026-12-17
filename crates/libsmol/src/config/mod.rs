@@ -75,6 +75,8 @@ pub(crate) struct ModelSpec {
     pub(crate) image: bool,
     #[serde(default, skip_serializing_if = "Not::not")]
     pub(crate) video: bool,
+    /// Another model, by its name, that reviews goals in place of this one
+    pub(crate) review: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -134,6 +136,18 @@ impl Models {
 
         let built = OpenAIModel::new(prefix, provider, spec, copies.to_owned())?;
         Ok(Box::new(built))
+    }
+
+    /// The model that reviews goals for `name`, None when it reviews them itself
+    pub(crate) fn reviewer(&self, name: &str, copies: &Path) -> Result<Option<Box<dyn Model>>> {
+        let review = self
+            .find(name)
+            .and_then(|(_, _, spec)| spec.review.as_deref());
+        let Some(review) = review else {
+            return Ok(None);
+        };
+        let made = self.make(review, None, copies)?;
+        Ok(Some(made))
     }
 
     /// The one model.toml gives
@@ -255,7 +269,22 @@ pub(crate) fn models(dir: &Path) -> Result<Models> {
         return Err(invalid("no models".to_owned()));
     }
 
-    Ok(Models(providers))
+    let models = Models(providers);
+    let names = models.names();
+    for (name, provider) in &models.0 {
+        for model in &provider.models {
+            let Some(review) = &model.review else {
+                continue;
+            };
+            if !names.contains(review) {
+                let id = &model.id;
+                let names = names.join(", ");
+                let problem = format!("[model.{name}]: {id}: review: not one of {names}");
+                return Err(invalid(problem));
+            }
+        }
+    }
+    Ok(models)
 }
 
 pub(crate) fn save_model(

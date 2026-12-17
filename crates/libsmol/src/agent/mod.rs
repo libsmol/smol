@@ -109,6 +109,8 @@ pub(crate) struct Task {
 
 pub(crate) struct Agent {
     pub(crate) model: Arc<dyn Model>,
+    /// Reviews the goal in place of `model`
+    pub(crate) reviewer: Option<Arc<dyn Model>>,
     pub(crate) brief: Brief,
     pub(crate) interrupt: Interrupt,
 }
@@ -762,6 +764,7 @@ pub(crate) mod tests {
 
         let agent = Agent {
             model: Arc::new(model),
+            reviewer: None,
             brief: Brief::default(),
             interrupt,
         };
@@ -875,16 +878,19 @@ pub(crate) mod tests {
         kinds
     }
 
-    /// An answer while a goal is open goes to a review in a fresh request,
-    /// and one that finds the goal met ends the turn
+    /// An answer while a goal is open goes to the reviewer in a request of its own,
+    /// and a review that finds the goal met ends the turn
     #[test]
     fn goal_met() {
-        let replies = vec![
-            Ok(called("print('2 cafés')")),
-            Ok(reply("Both counted")),
-            Ok(reply("met")),
-        ];
+        let replies = vec![Ok(called("print('2 cafés')")), Ok(reply("Both counted"))];
         let mut run = recorded(replies, None, Box::new(|_| {}));
+        let reviews = Requests::default();
+        let reviewer = Recording {
+            replies: ScriptedModel::new(vec![Ok(reply("met"))]),
+            window: None,
+            requests: Arc::clone(&reviews),
+        };
+        run.agent.agent.reviewer = Some(Arc::new(reviewer));
         let mut memory = AgentMemory::default();
         let answer = run
             .agent
@@ -894,11 +900,12 @@ pub(crate) mod tests {
         assert_eq!(kinds(&memory), ["goal", "code", "answer", "met"]);
 
         let requests = run.requests.lock().expect("requests");
-        assert_eq!(requests.len(), 3, "{requests:?}");
+        assert_eq!(requests.len(), 2, "{requests:?}");
         let steps: Vec<&MemoryStep> = memory.steps[..3].iter().collect();
         let transcript = prompt::transcript(&steps, usize::MAX);
         let asked = prompt::review(None, &transcript, &[]);
-        let sent: Vec<String> = requests[2].iter().map(content).collect();
+        let reviews = reviews.lock().expect("reviews");
+        let sent: Vec<String> = reviews[0].iter().map(content).collect();
         assert_eq!(sent, [prompt::reviewer(), asked]);
     }
 
@@ -1044,7 +1051,7 @@ pub(crate) mod tests {
 
     /// A review that finds the goal waiting for the programs still running, which it sees listed,
     /// ends the turn, and the turn that takes them up once they end goes on with the goal, also
-    /// when they end before the turn does
+    /// when they end before the turn does, reviewed in a request that goes on from the last one
     #[test]
     fn goal_waits() {
         let code = "import subprocess, sys\n\
@@ -1092,5 +1099,15 @@ pub(crate) mod tests {
         assert_eq!(answer.as_deref(), Some("The café timer rang"));
         let expected = ["goal", "code", "answer", "waiting", "done", "answer", "met"];
         assert_eq!(kinds(&memory), expected);
+
+        let MemoryStep::Review(waited) = &memory.steps[3] else {
+            panic!("{:?}", memory.steps);
+        };
+        assert_eq!(waited.running, programs);
+        let requests = run.requests.lock().expect("requests");
+        let (first, second) = (&requests[2], &requests[4]);
+        assert_eq!(second[..first.len()], first[..]);
+        assert_eq!(content(&second[first.len()]), prompt::ruled(waited));
+        assert_eq!(second.len(), first.len() + 2, "{second:?}");
     }
 }

@@ -116,7 +116,7 @@ impl Turn<'_> {
 
             // Steps up to `end` fit and steps up to `over` do not
             let mut end = start + 1;
-            let mut transcript = squeezed(&older[start..end], budget);
+            let mut transcript = squeezed(&[older[start..end].to_vec()], budget).remove(0);
             let mut over = older.len() + 1;
             while over - end > 1 {
                 let middle = (end + over) / 2;
@@ -226,29 +226,37 @@ pub(crate) fn transcript_budget(window: u64, output: Option<u64>, fixed: u64) ->
     share.min(room).max(least)
 }
 
-/// Always returns a transcript however long, cutting observations first and then the middle
-pub(crate) fn squeezed(steps: &[&MemoryStep], budget: u64) -> String {
+/// Always returns transcripts of `parts` however long, cutting the observations of all of them
+/// first and then the middle of them joined into one
+pub(crate) fn squeezed(parts: &[Vec<&MemoryStep>], budget: u64) -> Vec<String> {
     // Stored observations are already cut and a second cut would lose their count,
     // so try them as they are
     let mut max = usize::MAX;
-    let (text, tokens) = loop {
-        let text = prompt::transcript(steps, max);
-        let size = text_bytes(&text);
+    let (texts, tokens) = loop {
+        let mut texts = Vec::new();
+        let mut size = 0;
+        for steps in parts {
+            let text = prompt::transcript(steps, max);
+            size += text_bytes(&text);
+            texts.push(text);
+        }
         let tokens = estimate(size);
         if tokens <= budget {
-            return text;
+            return texts;
         }
         if max <= MIN_OBSERVATION_CHARS {
-            break (text, tokens);
+            break (texts, tokens);
         }
         max = max.min(MAX_OBSERVATION_CHARS) / 2;
     };
 
     // Tokens become characters at the text's average rate,
     // so a denser head or tail may pass the budget a little
+    let text = texts.join("\n\n");
     let chars = text.chars().count() as u64;
     let kept = budget.saturating_mul(chars) / tokens;
-    truncated(&text, kept as usize)
+    let cut = truncated(&text, kept as usize);
+    vec![cut]
 }
 
 #[cfg(test)]

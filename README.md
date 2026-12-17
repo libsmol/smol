@@ -152,6 +152,7 @@ first one is the default.
 | `efforts` | The efforts `:effort` can switch among, such as `["low", "high", "max"]`; they must include `effort`. Without it the effort stays as set. |
 | `summary` | Responses only. Sent as `reasoning.summary`, such as `"auto"`, so the model streams a summary of its reasoning. OpenAI may first require verifying your organization. |
 | `image`, `video` | `true` if the model accepts images or videos. Then `view()` and attached media are sent to it; otherwise it gets a note that the media is not shown. Responses takes no videos. |
+| `review` | Another model by name, such as `"anthropic/claude-haiku-5-5"`, that reviews goals in place of this one, with the settings of its own entry. |
 
 Keys are stored in plain text, so keep `model.toml` readable only by you.
 
@@ -175,10 +176,12 @@ Run `smol` in the directory you want to work in, then type a task.
   they are still running. A program run with `sudo` gets the SIGTERM only
   through sudo, and one that ignores it keeps running as root.
 - `:goal <condition>` keeps the model working past its answers until the
-  condition is met. After each answer a fresh request to the same model reviews
-  the conversation against the condition: met ends the turn, not met sends the
-  model on with what is missing, and blocked, for a goal that needs something
-  only you can give, can't be met or stays stuck, stops and waits for you, and
+  condition is met. After each answer a request of its own, to the model or to
+  the one its `review` names, reviews the conversation against the condition,
+  and later reviews of the goal go on from it, which the prompt cache serves:
+  met ends the turn, not met sends the model on with what is missing, and
+  blocked, for a goal that needs something only you can give, can't be met or
+  stays stuck, stops and waits for you, and
   waiting, for programs the code left running that still run, ends the turn
   until they end and hand the goal the next. An answer with nothing new since
   the last review ends the turn unreviewed, and a blocked goal is reviewed again

@@ -7,6 +7,25 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- A model's entry in `model.toml` can name another model as its `review`, such
+  as `review = "anthropic/claude-haiku-5-5"` on `claude-opus-5-5`, which then
+  reviews goals in place of it with the settings of its own entry. Switching
+  models switches the reviewer with them, and a name that isn't in the file is
+  refused when it is read. Through a gateway to Claude, Haiku judged the cases
+  the review rules were written against as Opus does: a test passed by a trick,
+  a release waiting for a build, a goal stuck on a missing token.
+- Each review of a goal goes on from the request of the one before: the
+  earlier reviews follow the parts of the conversation they judged as the
+  reviewer's replies, each part ending with what still ran then, which the
+  review now keeps. A review sent everything since the goal again in one
+  message, which a provider that caches by message, as Anthropic does, never
+  served from the cache: 57 reviews in sessions here read 0.1% of 18.86M input
+  tokens from it, against 98.4% for the steps before them. Through the same
+  gateway the second review of a test goal now read 97.9% of its input from
+  the cache. Older versions read sessions saved with such reviews.
+
 ## 0.17.5 - 2026-12-16
 
 - A review finds the goal waiting whenever what is missing has to wait for the

@@ -279,6 +279,9 @@ pub(crate) struct ReviewStep {
     pub(crate) verdict: Verdict,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) reason: String,
+    /// What it saw still running, which later reviews of the goal see again as it was
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) running: Vec<Program>,
     pub(crate) usage: Usage,
 }
 
@@ -785,15 +788,16 @@ pub(crate) mod tests {
         }
     }
 
-    /// Steps saved before interrupts kept where the code stopped
-    /// and before summaries listed the worker's names still load
+    /// Steps saved before interrupts kept where the code stopped, before summaries listed the
+    /// worker's names and before reviews kept what still ran still load
     #[test]
     fn old_steps_read() {
         let saved = r#"{"steps": [
             {"type": "action", "calls": [
                 {"code": "while True: pass", "result": {}, "error": {"type": "interrupted"}}
             ], "usage": {"duration": 1.5}},
-            {"type": "summary", "summary": "Counted the cafés", "kept": 0, "usage": {"duration": 2.5}}
+            {"type": "summary", "summary": "Counted the cafés", "kept": 0, "usage": {"duration": 2.5}},
+            {"type": "review", "verdict": "waiting", "reason": "the café build runs", "usage": {"duration": 0.5}}
         ]}"#;
         let memory: AgentMemory = serde_json::from_str(saved).expect("deserialize");
 
@@ -805,6 +809,10 @@ pub(crate) mod tests {
             panic!("{:?}", memory.steps);
         };
         assert!(summary.globals.is_empty(), "{:?}", summary.globals);
+        let MemoryStep::Review(review) = &memory.steps[2] else {
+            panic!("{:?}", memory.steps);
+        };
+        assert!(review.running.is_empty(), "{:?}", review.running);
     }
 
     /// After a summary the task at work when it was made comes back with its updates as written,
@@ -873,6 +881,7 @@ pub(crate) mod tests {
         let met = ReviewStep {
             verdict: Verdict::Met,
             reason: String::new(),
+            running: Vec::new(),
             usage: Usage::default(),
         };
         let summary = SummaryStep {

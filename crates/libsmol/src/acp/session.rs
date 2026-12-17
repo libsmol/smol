@@ -181,6 +181,7 @@ pub(crate) async fn open(opening: Opening, mut inbox: UnboundedReceiver<Message>
         let copies = app.store.copies(&cwd, &meta.id)?;
         let effort = meta.settings.effort.as_deref();
         let built = models.make(&meta.settings.model, effort, &copies)?;
+        let reviewer = models.reviewer(&meta.settings.model, &copies)?;
         let options = options(&models, &meta.settings, &agent.servers);
 
         // Servers need neither the venv nor the worker, so they connect while those start
@@ -246,6 +247,7 @@ pub(crate) async fn open(opening: Opening, mut inbox: UnboundedReceiver<Message>
         };
         let agent = Agent {
             model: Arc::from(built),
+            reviewer: reviewer.map(Arc::from),
             brief,
             interrupt,
         };
@@ -491,8 +493,10 @@ impl Session {
                 if *value.0 != keeper.meta.settings.model {
                     let copies = &self.worker.workplace().copies;
                     let model = self.models.make(&value.0, None, copies)?;
+                    let reviewer = self.models.reviewer(&value.0, copies)?;
                     let window = model.context_window();
                     self.agent.model = Arc::from(model);
+                    self.agent.reviewer = reviewer.map(Arc::from);
                     keeper.translator.model_changed(window);
                     keeper.meta.settings.choose_model(value.0.to_string());
                     let name = &keeper.meta.settings.model;
@@ -716,6 +720,7 @@ mod tests {
     use tokio::time;
 
     const CWD: &str = env!("CARGO_MANIFEST_DIR");
+    const M1: &str = r#"{ id = "m1" }"#;
 
     /// An `Err` from `reply` is the status code to send back,
     /// and the result is the `api` for model.toml
@@ -801,9 +806,9 @@ mod tests {
     }
 
     impl Connection {
-        /// Config and saved sessions live in `dir`, and `extra` is appended to the model entry
-        fn open(dir: &Path, api: &str, extra: &str) -> Self {
-            let text = format!("[model.mock]\ntype = \"openai-completions\"\napi = \"{api}\"\nmodels = [{{ id = \"m1\"{extra} }}]\n");
+        /// Config and saved sessions live in `dir`, and `models` are the entries of provider `mock`
+        fn open(dir: &Path, api: &str, models: &str) -> Self {
+            let text = format!("[model.mock]\ntype = \"openai-completions\"\napi = \"{api}\"\nmodels = [{models}]\n");
             fs::create_dir_all(dir).expect("dir");
             fs::write(dir.join("model.toml"), text).expect("model.toml");
 
@@ -900,7 +905,7 @@ mod tests {
             Ok("Done.".to_owned())
         });
         let running = async {
-            let mut connection = Connection::open(&dir, &api, "");
+            let mut connection = Connection::open(&dir, &api, M1);
             let session = connection.new_session().await;
             let text = json!([{"type": "text", "text": "Make a snake game"}]);
             let prompt = json!({"sessionId": session, "prompt": text});
@@ -948,9 +953,9 @@ mod tests {
             }
             Ok("Done.".to_owned())
         });
-        let extra = ", effort = \"high\", efforts = [\"low\", \"high\"]";
+        let models = r#"{ id = "m1", effort = "high", efforts = ["low", "high"] }"#;
         let running = async {
-            let mut connection = Connection::open(&dir, &api, extra);
+            let mut connection = Connection::open(&dir, &api, models);
             let params = json!({"cwd": CWD, "mcpServers": []});
             let opened = connection.request("session/new", params).await;
             let session = opened["result"]["sessionId"].as_str().expect("session");
@@ -1026,7 +1031,7 @@ mod tests {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let api = model_server(latest(&asked));
         let running = async {
-            let mut connection = Connection::open(&dir, &api, "");
+            let mut connection = Connection::open(&dir, &api, M1);
             let capabilities = json!({"_meta": {"_smol/background": true}});
             let params = json!({"protocolVersion": 1, "clientCapabilities": capabilities});
             connection.request("initialize", params).await;
@@ -1065,7 +1070,7 @@ mod tests {
     }
 
     /// A prompt marked as the goal sets it, an empty one drops it or does nothing without one,
-    /// and the client hears of each change
+    /// the client hears of each change, and the model's reviewer reviews it
     #[test]
     fn goal_marked() {
         let dir = temp_dir("goal");
@@ -1074,13 +1079,14 @@ mod tests {
             if system == titler() {
                 return Ok("Café tests".to_owned());
             }
-            if system == prompt::reviewer() {
+            if system == prompt::reviewer() && body["model"] == "m2" {
                 return Ok("blocked\nneeds the café key".to_owned());
             }
             Ok("All café tests pass".to_owned())
         });
+        let models = r#"{ id = "m1", review = "mock/m2" }, { id = "m2" }"#;
         let running = async {
-            let mut connection = Connection::open(&dir, &api, "");
+            let mut connection = Connection::open(&dir, &api, models);
             let session = connection.new_session().await;
             let marked = |prompt: Value| json!({"sessionId": session, "prompt": prompt, "_meta": {GOAL: true}});
             let set = marked(json!([{"type": "text", "text": "Make the café tests pass"}]));
