@@ -7,6 +7,12 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## 0.17.8 - 2026-12-17
+
+- The compaction tests start from where compaction now does, earlier by what
+  the summary request needs, which three of them missed and so failed on
+  Windows.
+
 ## 0.17.7 - 2026-12-17
 
 - Compaction asks for the summary in the next step's request with the
