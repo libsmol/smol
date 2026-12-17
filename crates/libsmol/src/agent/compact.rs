@@ -317,7 +317,11 @@ mod tests {
         let size = text_bytes(&system);
         let window = estimate(size) + 1000;
         let reserve = (window as f64 * RESERVE_SHARE) as u64;
-        (window, window - reserve)
+        // Compaction starts earlier by what the summary request needs, within half of the 1000
+        let size = text_bytes(&prompt::summarize(true));
+        let early = estimate(size) + reserve;
+        let early = early.min(500_u64.saturating_sub(reserve));
+        (window, window - reserve - early)
     }
 
     /// Answers as `inner` does, with an output limit
