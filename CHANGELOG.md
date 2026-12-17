@@ -25,6 +25,9 @@ but their files stay in `~/.smol/projects` untouched.
   tokens from it, against 98.4% for the steps before them. Through the same
   gateway the second review of a test goal now read 97.9% of its input from
   the cache. Older versions read sessions saved with such reviews.
+- The summarizer's prompt says a `[Review]` entry holds the review's verdict
+  and reason, where it named only met, not met and blocked and left out
+  waiting.
 
 ## 0.17.5 - 2026-12-16
 
