@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.17.6 - 2026-12-17
 
 - A model's entry in `model.toml` can name another model as its `review`, such
   as `review = "anthropic/claude-haiku-5-5"` on `claude-opus-5-5`, which then
