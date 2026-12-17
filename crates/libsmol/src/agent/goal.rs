@@ -1,5 +1,5 @@
 use crate::agent::compact::{squeezed, transcript_budget};
-use crate::agent::{retry, text_reply, Event, Failure, Turn};
+use crate::agent::{retried, Event, Failure, Turn};
 use crate::model::{ChatMessage, Purpose};
 use crate::prompt;
 use crate::steps::{bytes, estimate, MemoryStep, ReviewStep};
@@ -110,24 +110,18 @@ impl Turn<'_> {
         self.sink.event(Event::Review);
         let interrupt = &self.agent.interrupt;
         let started = Instant::now();
-        let mut tries = 0;
-        let (reply, mut usage) = loop {
-            let replying = text_reply(model, interrupt, &request, Purpose::Review);
-            let (replied, usage) = replying.await;
-            let failure = match replied {
-                Ok(reply) => break (reply, usage),
-                Err(failure) => failure,
-            };
-            if retry(&mut tries, &failure, interrupt, &mut *self.sink).await {
-                continue;
+        let replying = retried(model, interrupt, &request, Purpose::Review, &mut *self.sink);
+        let (replied, mut usage) = replying.await;
+        let reply = match replied {
+            Ok(reply) => reply,
+            Err(failure) => {
+                // The turn ends on either, and the session logs how
+                self.sink.event(Event::ReviewEnd(Err(&failure)));
+                return match failure {
+                    Failure::Interrupted => Ok(None),
+                    Failure::Model(error) => Err(error.into()),
+                };
             }
-
-            // The turn ends on either, and the session logs how
-            self.sink.event(Event::ReviewEnd(Err(&failure)));
-            return match failure {
-                Failure::Interrupted => Ok(None),
-                Failure::Model(error) => Err(error.into()),
-            };
         };
         // Covers the time spent waiting to retry
         usage.duration = started.elapsed().as_secs_f64();

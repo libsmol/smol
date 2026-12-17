@@ -7,6 +7,21 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- Compaction asks for the summary in the next step's request with the
+  instruction after it, as Claude Code and Codex do, so the prompt cache serves
+  the conversation, and starts early enough for that request to fit. It sent
+  the conversation again as a transcript under a prompt of its own, which no
+  cache served: 62 compactions with Claude Opus in sessions here read 3.6% of
+  31.16M input tokens from it. A request that doesn't fit, or whose reply calls
+  code or fails, falls back to the transcript. Its instruction is the
+  summarizer's prompt with the conversation as it is in place of the labels of a
+  transcript. With deepseek, 11 compactions in five runs went this way, 10 of
+  them reading 69 to 82% of their input from the cache, the rest being mostly
+  what came since the step before, against 1.6% for one the old way, in 2 to 9
+  seconds against 11, and every run answered its tasks right after them.
+
 ## 0.17.6 - 2026-12-17
 
 - A model's entry in `model.toml` can name another model as its `review`, such

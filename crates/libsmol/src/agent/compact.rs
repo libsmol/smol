@@ -1,6 +1,6 @@
-use crate::agent::{retry, text_reply, Event, Failure, Turn};
+use crate::agent::{retried, Event, Failure, Turn};
 use crate::model::{ChatMessage, Purpose};
-use crate::prompt::{self, SUMMARIZER};
+use crate::prompt;
 use crate::steps::{
     bytes, estimate, text_bytes, MemoryStep, SummaryStep, Usage, MAX_OBSERVATION_CHARS,
 };
@@ -32,6 +32,8 @@ impl Turn<'_> {
         let used = self.memory.tokens(&self.system, &takes, Some(window));
         let reserve = (window as f64 * RESERVE_SHARE) as u64;
         let reserve = reserve.min(MAX_RESERVE_TOKENS);
+        // As much as a step may grow the conversation past where the summary request still fits
+        let headroom = reserve;
         // Servers may refuse a request whose input and output limit together pass the window,
         // and past half of what the system prompt leaves, every step would compact again
         let output = model.max_tokens();
@@ -40,8 +42,14 @@ impl Turn<'_> {
         let left = window.saturating_sub(system);
         let limit = output.unwrap_or(0).min(left / 2);
         let reserve = reserve.max(limit);
+        // The summary request goes on from the conversation with the instruction and leaves its
+        // reply the room of a step's, so compaction starts that much earlier, within the same half
+        let size = text_bytes(&prompt::summarize(true));
+        let asking = estimate(size);
+        let early = asking + headroom;
+        let early = early.min((left / 2).saturating_sub(reserve));
         let interrupted = self.agent.interrupt.triggered();
-        if interrupted || used < window - reserve {
+        if interrupted || used + early < window - reserve {
             return Ok(());
         }
 
@@ -104,13 +112,39 @@ impl Turn<'_> {
         let started = Instant::now();
         let mut previous = visible.summary.map(|summary| summary.summary.clone());
         let mut usage = Usage::default();
-        // If it does not fit, chunk it oldest first with the summary so far
-        // and cut only a step too big alone
         let mut start = 0;
+
+        // As the next step's request with the instruction after it, which the prompt cache serves
+        if used + asking + reserve <= window {
+            let mut request = self.memory.conversation(&self.system, &takes, Some(window));
+            let asked = prompt::summarize(kept > 0);
+            request.push(ChatMessage::user(asked));
+            let replying = retried(model, interrupt, &request, Purpose::Step, &mut *self.sink);
+            let (replied, measured) = replying.await;
+            match replied {
+                Ok(text) => {
+                    usage.add(&measured);
+                    previous = Some(text.trim().to_owned());
+                    start = older.len();
+                }
+                Err(Failure::Model(error)) => {
+                    info!("compact: falling back to the transcript, {error}")
+                }
+                Err(interrupted) => {
+                    info!("compact: interrupted");
+                    self.sink.event(Event::CompactEnd(Err(&interrupted)));
+                    return Ok(());
+                }
+            }
+        }
+
+        // Else the transcript goes in requests of their own, which chunk it oldest first with the
+        // summary so far when it does not fit and cut only a step too big alone
+        let summarizer = prompt::summarizer();
         while start < older.len() {
             // The request also holds the prompt and the summary so far
             let asked = prompt::summary("", previous.as_deref(), true);
-            let fixed = text_bytes(SUMMARIZER) + text_bytes(&asked);
+            let fixed = text_bytes(&summarizer) + text_bytes(&asked);
             let fixed = estimate(fixed);
             let budget = transcript_budget(window, output, fixed);
 
@@ -133,43 +167,40 @@ impl Turn<'_> {
 
             let trailing = kept > 0 && end == older.len();
             let asked = prompt::summary(&transcript, previous.as_deref(), trailing);
-            // A fresh request, as continuing the conversation makes the model keep doing the task
             let request = [
-                ChatMessage::System(SUMMARIZER.to_owned()),
+                ChatMessage::System(summarizer.clone()),
                 ChatMessage::user(asked),
             ];
 
-            let mut tries = 0;
-            let text = loop {
-                let replying = text_reply(model, interrupt, &request, Purpose::Summary);
-                let (replied, measured) = replying.await;
+            let replying = retried(
+                model,
+                interrupt,
+                &request,
+                Purpose::Summary,
+                &mut *self.sink,
+            );
+            let (replied, measured) = replying.await;
+            let text = match replied {
                 // A cut-off summary is kept too
-                let failure = match replied {
-                    Ok(text) => {
-                        usage.add(&measured);
-                        break text.trim().to_owned();
+                Ok(text) => text,
+                Err(failure) => {
+                    match &failure {
+                        Failure::Interrupted => info!("compact: interrupted"),
+                        Failure::Model(error) => warn!("compact: failed, {error}"),
                     }
-                    Err(failure) => failure,
-                };
-                if retry(&mut tries, &failure, interrupt, &mut *self.sink).await {
-                    continue;
+                    self.sink.event(Event::CompactEnd(Err(&failure)));
+                    // The step still runs while the conversation and the output limit fit
+                    let Failure::Model(error) = failure else {
+                        return Ok(());
+                    };
+                    if used + limit < window {
+                        return Ok(());
+                    }
+                    return Err(error.into());
                 }
-
-                match &failure {
-                    Failure::Interrupted => info!("compact: interrupted"),
-                    Failure::Model(error) => warn!("compact: failed, {error}"),
-                }
-                self.sink.event(Event::CompactEnd(Err(&failure)));
-                // The step still runs while the conversation and the output limit fit
-                let Failure::Model(error) = failure else {
-                    return Ok(());
-                };
-                if used + limit < window {
-                    return Ok(());
-                }
-                return Err(error.into());
             };
-            previous = Some(text);
+            usage.add(&measured);
+            previous = Some(text.trim().to_owned());
         }
 
         // Summarized steps never go back, so they keep no items of their provider
@@ -383,7 +414,7 @@ mod tests {
         let [system, asked] = &requests[2][..] else {
             panic!("{:?}", requests[2]);
         };
-        assert_eq!(content(system), SUMMARIZER);
+        assert_eq!(content(system), prompt::summarizer());
 
         // The summarizer reads the older steps, and the latest stays word for word after the summary
         let asked = content(asked);
@@ -493,6 +524,48 @@ mod tests {
                 .map(|message| text_bytes(&content(message)))
                 .sum();
             assert!(estimate(sent) + max_tokens <= window, "{sent}");
+        }
+    }
+
+    /// With room for it the summary request is the next step's with the instruction after it,
+    /// and one whose reply calls code falls back to the transcript in a request of its own
+    #[test]
+    fn summary_forked() {
+        let window = 20_000;
+        let printed = "naïve café ".repeat(1200);
+        let answered = AgentStep {
+            usage: metered(14_000, 10),
+            ..replied("Counted 12 cafés")
+        };
+        let steps = vec![
+            MemoryStep::Task(asked("Count the cafés")),
+            MemoryStep::Action(Box::new(coded("print(cafés)", Some(printed)))),
+            MemoryStep::Action(Box::new(answered)),
+        ];
+        let all = |_| true;
+        let fell = vec![Ok(called("print(len(cafés))")), Ok(reply("Counted 12."))];
+        for (replies, forked) in [(vec![Ok(reply("Counted 12."))], true), (fell, false)] {
+            let mut run = agent(Some(window), replies);
+            let mut memory = AgentMemory {
+                steps: steps.clone(),
+            };
+            let conversation = memory.conversation("", &all, Some(window));
+            run.agent.compact(&mut memory).expect("compact");
+
+            let Some(MemoryStep::Summary(summary)) = memory.steps.last() else {
+                panic!("{:?}", memory.steps);
+            };
+            assert_eq!(summary.summary, "Counted 12.");
+            assert_eq!(summary.kept, 1);
+            let requests = run.requests.lock().expect("requests");
+            let first = &requests[0];
+            assert_eq!(first[..conversation.len()], conversation[..]);
+            let asked = content(&first[conversation.len()]);
+            assert_eq!(asked, prompt::summarize(true));
+            assert_eq!(first.len(), conversation.len() + 1);
+            let fresh = requests.get(1).map(|request| content(&request[0]));
+            let expected = (!forked).then(prompt::summarizer);
+            assert_eq!(fresh, expected);
         }
     }
 

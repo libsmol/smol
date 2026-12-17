@@ -437,6 +437,8 @@ async fn generate(
     Err(Failure::Model(error))
 }
 
+/// A reply that calls code fails, as a request that declares the tool to share the prompt cache
+/// still asks for text
 async fn text_reply(
     model: &dyn Model,
     interrupt: &Interrupt,
@@ -446,11 +448,12 @@ async fn text_reply(
     let started = Instant::now();
     let mut usage = Usage::default();
     let mut text = String::new();
+    let mut called = false;
 
-    let mut on_delta = |delta: StreamDelta| {
-        if let StreamDelta::Content(part) = delta {
-            text.push_str(part);
-        }
+    let mut on_delta = |delta: StreamDelta| match delta {
+        StreamDelta::Content(part) => text.push_str(part),
+        StreamDelta::CallCode(_) | StreamDelta::CallEnd(_) => called = true,
+        StreamDelta::Reasoning(_) | StreamDelta::Sealed(_) => {}
     };
     let never = Notify::new();
     let generating = generate(
@@ -465,8 +468,36 @@ async fn text_reply(
     let generated = generating.await;
     usage.duration = started.elapsed().as_secs_f64();
 
-    let replied = generated.map(|_| text);
+    let replied = match generated {
+        Ok(_) if called => {
+            let error = ModelError::new("called code instead of replying");
+            Err(Failure::Model(error))
+        }
+        generated => generated.map(|_| text),
+    };
     (replied, usage)
+}
+
+/// A text reply, asked for again after each failure `retry` allows
+async fn retried(
+    model: &dyn Model,
+    interrupt: &Interrupt,
+    request: &[ChatMessage],
+    purpose: Purpose,
+    sink: &mut dyn Sink,
+) -> (Result<String, Failure>, Usage) {
+    let mut tries = 0;
+    loop {
+        let replying = text_reply(model, interrupt, request, purpose);
+        let (replied, usage) = replying.await;
+        let failure = match replied {
+            Ok(text) => return (Ok(text), usage),
+            Err(failure) => failure,
+        };
+        if !retry(&mut tries, &failure, interrupt, sink).await {
+            return (Err(failure), usage);
+        }
+    }
 }
 
 pub(crate) async fn title_of(
