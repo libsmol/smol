@@ -349,6 +349,11 @@ impl Session {
                     self.keeper.app.peer.respond(&id, result);
                 }
             }
+
+            // A client lets the announcement go while something runs that may not take them up
+            if self.memory.programs_waiting() {
+                self.keeper.peer.background_ended();
+            }
         }
 
         // When a turn finishes before its title, wait a little for the title before closing
@@ -374,15 +379,11 @@ impl Session {
                 }
                 return finish(&self.keeper.app.peer, &prompt.id, StopReason::EndTurn);
             }
-            Ask::Programs => {
-                // A turn the user's next task started may already have taken up the programs that ended
-                let last = self.memory.steps.last();
-                let pending = matches!(last, Some(MemoryStep::Done(done)) if done.idle);
-                if !pending {
-                    return finish(&self.keeper.app.peer, &prompt.id, StopReason::EndTurn);
-                }
-                None
+            // A turn the user's next task started may already have taken up the programs that ended
+            Ask::Programs if !self.memory.programs_waiting() => {
+                return finish(&self.keeper.app.peer, &prompt.id, StopReason::EndTurn);
             }
+            Ask::Programs => None,
             Ask::Compact(instructions) => {
                 return self.compact(prompt.id, prompt.turn, instructions).await;
             }
@@ -738,7 +739,7 @@ mod tests {
     use crate::tests::temp_dir;
     use crate::utils::block_on;
     use crate::Error;
-    use reaper::wire::{COMPACT, GOAL};
+    use reaper::wire::{BACKGROUND, COMPACT, GOAL};
     use serde_json::{json, Value};
     use std::fs;
     use std::io::{self, BufRead, BufReader, Read, Write};
@@ -1177,6 +1178,59 @@ mod tests {
         let asked = asked.lock().expect("asked");
         let summarize = prompt::summarize(false, instructions);
         assert_eq!(asked.last(), Some(&summarize), "{asked:?}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Programs that ended before a compaction between turns are announced again once it ends,
+    /// as the client let the announcement go while it ran, and still get their turn
+    #[test]
+    fn programs_outlast_compaction() {
+        let dir = temp_dir("outlast");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        let code = "eval:import subprocess, sys\n\
+            program = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.5)'])";
+        let api = model_server(move |body| {
+            if system_prompt(body) == titler() {
+                return Ok("Café timer".to_owned());
+            }
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let last = messages.last().cloned().unwrap_or_default();
+            let text = last["content"].as_str().unwrap_or_default();
+            seen.lock().expect("asked").push(text.to_owned());
+            match text {
+                "Start the café timer" => Ok(code.to_owned()),
+                _ => Ok("Done.".to_owned()),
+            }
+        });
+        let running = async {
+            let mut connection = Connection::open(&dir, &api, M1);
+            let capabilities = json!({"_meta": {"_smol/background": true}});
+            let params = json!({"protocolVersion": 1, "clientCapabilities": capabilities});
+            connection.request("initialize", params).await;
+            let session = connection.new_session().await;
+            connection.prompt(&session, "Start the café timer").await;
+
+            let announced = |message: &Value| message["method"] == "_smol/background";
+            connection.until(announced).await;
+            let marked =
+                |mark: &str| json!({"sessionId": session, "prompt": [], "_meta": {mark: true}});
+            let compacted = connection.request("session/prompt", marked(COMPACT)).await;
+            connection.until(announced).await;
+            let handed = connection
+                .request("session/prompt", marked(BACKGROUND))
+                .await;
+            connection.close().await;
+            (compacted, handed)
+        };
+        let (compacted, handed) = block_on(running);
+
+        assert_eq!(compacted["result"]["stopReason"], "end_turn", "{compacted}");
+        assert_eq!(handed["result"]["stopReason"], "end_turn", "{handed}");
+        let asked = asked.lock().expect("asked");
+        let done = format!("[{}]\npid ", prompt::PROGRAM_DONE);
+        let last = asked.last().map(String::as_str).unwrap_or_default();
+        assert!(last.contains(&done), "{asked:?}");
         fs::remove_dir_all(&dir).ok();
     }
 }

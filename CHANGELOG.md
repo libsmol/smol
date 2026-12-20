@@ -26,6 +26,11 @@ but their files stay in `~/.smol/projects` untouched.
   it said `[Current task]`, as a summary asked for between turns comes after
   that task's answer. With deepseek a task that compacted twice before its
   answer read its file to the end and answered right under either label.
+- Programs the code left running that end just before a `!` command,
+  `:compact` or `:goal clear` runs still get their turn once it is done. smol
+  let the news go while that ran, and the turn never came, so the model heard
+  of them only with your next message and a goal waiting for them stayed
+  paused.
 
 ## 0.17.9 - 2026-12-20
 

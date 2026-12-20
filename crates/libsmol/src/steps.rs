@@ -625,6 +625,23 @@ impl AgentMemory {
     pub(crate) fn goal(&self) -> Option<Goal<'_>> {
         last_goal(&self.steps)
     }
+
+    /// Programs that ended while no turn ran wait for a turn of their own until one takes them up,
+    /// past the commands, compactions and dropped goals between turns
+    pub(crate) fn programs_waiting(&self) -> bool {
+        for step in self.steps.iter().rev() {
+            match step {
+                MemoryStep::Done(done) => return done.idle,
+                MemoryStep::Shell(_) | MemoryStep::Summary(_) | MemoryStep::Dropped => {}
+                MemoryStep::Task(_)
+                | MemoryStep::Update(_)
+                | MemoryStep::Action(_)
+                | MemoryStep::Restarted
+                | MemoryStep::Review(_) => return false,
+            }
+        }
+        false
+    }
 }
 
 /// The goal set last among `steps`, unless the user dropped it
