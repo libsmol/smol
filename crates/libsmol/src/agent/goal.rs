@@ -11,25 +11,13 @@ use tracing::info;
 impl Turn<'_> {
     /// Reviews the open goal after an answer in a request of the reviewer's own, which later reviews
     /// of the goal go on from, giving None when interrupted and when the last review would judge
-    /// the same: a blocked goal until the user writes, and any other until code ran or something
-    /// came in
+    /// the same
     pub(crate) async fn review(&mut self) -> Result<Option<Verdict>> {
-        let mut moved = false;
-        for step in self.memory.steps.iter().rev() {
-            match step {
-                MemoryStep::Task(_) | MemoryStep::Update(_) => break,
-                MemoryStep::Review(review) => {
-                    if review.verdict == Verdict::Blocked || !moved {
-                        return Ok(None);
-                    }
-                    break;
-                }
-                MemoryStep::Action(action) => {
-                    moved |= action.calls.iter().any(|call| call.result.is_some());
-                }
-                MemoryStep::Done(_) | MemoryStep::Shell(_) | MemoryStep::Dropped => moved = true,
-                MemoryStep::Restarted | MemoryStep::Summary(_) => {}
-            }
+        let Some(goal) = self.memory.goal() else {
+            return Ok(None);
+        };
+        if goal.judged() {
+            return Ok(None);
         }
 
         // As last seen rather than probed, since one that ends during the review stays listed
@@ -37,10 +25,6 @@ impl Turn<'_> {
         let running = self.worker.running();
         let model = self.agent.reviewer.as_deref().unwrap_or(&*self.agent.model);
         let request = {
-            let Some(goal) = self.memory.goal() else {
-                return Ok(None);
-            };
-
             // From the goal's task on, or from the summary that took it in
             let visible = self.memory.visible();
             let start = visible.find(goal.task);

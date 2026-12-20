@@ -1,7 +1,7 @@
 use crate::model::{ChatMessage, Media, MediaKind, Part, Sealed, TokenUsage, ToolCall};
 use crate::prompt;
 use crate::worker::Globals;
-use reaper::wire::{Program, Verdict};
+use reaper::wire::{GoalState, Program, Verdict};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::ops::Not;
@@ -630,13 +630,21 @@ impl AgentMemory {
 /// The goal set last among `steps`, unless the user dropped it
 fn last_goal(steps: &[MemoryStep]) -> Option<Goal<'_>> {
     let mut review = None;
-    for step in steps.iter().rev() {
+    let mut after: &[MemoryStep] = &[];
+    for (index, step) in steps.iter().enumerate().rev() {
         match step {
             MemoryStep::Dropped => return None,
-            MemoryStep::Review(found) => {
-                review.get_or_insert(found);
+            MemoryStep::Review(found) if review.is_none() => {
+                review = Some(found);
+                after = &steps[index + 1..];
             }
-            MemoryStep::Task(task) if task.goal => return Some(Goal { task, review }),
+            MemoryStep::Task(task) if task.goal => {
+                return Some(Goal {
+                    task,
+                    review,
+                    after,
+                })
+            }
             _ => {}
         }
     }
@@ -645,13 +653,59 @@ fn last_goal(steps: &[MemoryStep]) -> Option<Goal<'_>> {
 
 pub(crate) struct Goal<'a> {
     pub(crate) task: &'a TaskStep,
-    pub(crate) review: Option<&'a ReviewStep>,
+    review: Option<&'a ReviewStep>,
+    /// The steps after `review`
+    after: &'a [MemoryStep],
 }
 
 impl Goal<'_> {
     pub(crate) fn open(&self) -> bool {
         self.review
             .is_none_or(|review| review.verdict != Verdict::Met)
+    }
+
+    /// Whether an answer now would get the last review's verdict again: a blocked goal's until the
+    /// user writes, and any other's until code ran or something came in
+    pub(crate) fn judged(&self) -> bool {
+        let Some(review) = self.ruling() else {
+            return false;
+        };
+
+        let moved = |step: &MemoryStep| match step {
+            MemoryStep::Action(action) => action.calls.iter().any(|call| call.result.is_some()),
+            MemoryStep::Done(_) | MemoryStep::Shell(_) | MemoryStep::Dropped => true,
+            MemoryStep::Task(_)
+            | MemoryStep::Update(_)
+            | MemoryStep::Review(_)
+            | MemoryStep::Restarted
+            | MemoryStep::Summary(_) => false,
+        };
+        review.verdict == Verdict::Blocked || !self.after.iter().any(moved)
+    }
+
+    /// What the client shows: blocked with its reason while the last review found it so, waiting or
+    /// met while it found that and no turn started since, nothing once a met goal's next turn
+    /// starts, and otherwise open
+    pub(crate) fn state(&self) -> Option<GoalState> {
+        let started = self.after.iter().any(MemoryStep::starts_turn);
+        let state = match self.ruling() {
+            Some(review) if review.verdict == Verdict::Blocked => {
+                let reason = review.reason.clone();
+                GoalState::Blocked { reason }
+            }
+            Some(review) if review.verdict == Verdict::Waiting && !started => GoalState::Waiting,
+            Some(review) if review.verdict == Verdict::Met && !started => GoalState::Met,
+            _ if !self.open() => return None,
+            _ => GoalState::Open,
+        };
+        Some(state)
+    }
+
+    /// The last review, which stands until the user writes, also past a command they ran
+    fn ruling(&self) -> Option<&ReviewStep> {
+        let wrote = |step: &MemoryStep| matches!(step, MemoryStep::Task(_) | MemoryStep::Update(_));
+        let written = self.after.iter().any(wrote);
+        self.review.filter(|_| !written)
     }
 }
 

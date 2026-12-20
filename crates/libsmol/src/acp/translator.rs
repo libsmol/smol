@@ -10,7 +10,7 @@ use agent_client_protocol_schema::v1::{
     ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, UsageUpdate,
 };
 use reaper::wire::{
-    Goal, GoalState, Measured, Program, Verdict, BACKGROUND, ERROR, GOAL, SHELL, UPDATE, VERDICT,
+    Goal, Measured, Program, Verdict, BACKGROUND, ERROR, GOAL, SHELL, UPDATE, VERDICT,
 };
 use reqwest::Url;
 use serde_json::{json, Value};
@@ -201,34 +201,7 @@ impl Translator {
     pub(crate) fn goal(&mut self, memory: &AgentMemory) {
         let goal = match memory.goal() {
             Some(goal) => {
-                // The last review stands until a turn starts, and a blocked one until the user
-                // writes, also past a command they ran
-                let mut ruled = None;
-                let mut started = false;
-                for step in memory.steps.iter().rev() {
-                    match step {
-                        MemoryStep::Review(review) => {
-                            ruled = Some(review);
-                            break;
-                        }
-                        MemoryStep::Task(_) | MemoryStep::Update(_) => break,
-                        _ => started |= step.starts_turn(),
-                    }
-                }
-
-                let state = match (ruled, started) {
-                    (Some(review), _) if review.verdict == Verdict::Blocked => {
-                        let reason = review.reason.clone();
-                        Some(GoalState::Blocked { reason })
-                    }
-                    (Some(review), false) if review.verdict == Verdict::Waiting => {
-                        Some(GoalState::Waiting)
-                    }
-                    (Some(review), false) if review.verdict == Verdict::Met => Some(GoalState::Met),
-                    // A met goal leaves once a turn starts
-                    _ if !goal.open() => None,
-                    _ => Some(GoalState::Open),
-                };
+                let state = goal.state();
                 let condition = goal.task.text.clone();
                 state.map(|state| Goal { condition, state })
             }
