@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.18.0 - 2026-12-20
 
 - `:compact` summarizes what the model has seen at once, as compaction does on
   its own before the window fills, and `:compact <instructions>` tells the
