@@ -385,10 +385,7 @@ async fn generate(
             StreamDelta::Content(text) => blank &= text.trim().is_empty(),
             StreamDelta::CallCode(_) | StreamDelta::CallEnd(_) => blank = false,
             StreamDelta::Reasoning(text) => reasoned |= !text.is_empty(),
-            StreamDelta::Sealed(sealed) => {
-                let last = sealed.items.last();
-                reasoned |= last.is_some_and(|item| item["type"] == "reasoning");
-            }
+            StreamDelta::Sealed(sealed) => reasoned |= sealed.reasoned(),
         }
         on_delta(delta);
     };

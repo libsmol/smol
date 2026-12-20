@@ -1,6 +1,6 @@
 use crate::model::{
     error_text, grouped, merged, tool_parameters, Call, ChatMessage, Finish, ModelError,
-    OpenAIModel, Purpose, Stream, StreamDelta, TokenUsage,
+    OpenAIModel, Purpose, Sealed, Stream, StreamDelta, TokenUsage,
 };
 use crate::prompt::{self, TOOL};
 use serde_json::{json, Map, Value};
@@ -286,6 +286,13 @@ impl Stream {
         }
 
         Ok(false)
+    }
+}
+
+impl Sealed {
+    /// Reasoning items may come without any reasoning text streamed
+    pub(crate) fn reasoned(&self) -> bool {
+        self.items.iter().any(|item| item["type"] == "reasoning")
     }
 }
 
