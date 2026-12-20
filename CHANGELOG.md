@@ -7,6 +7,16 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## 0.17.9 - 2026-12-20
+
+- Nothing changes in what smol does. libsmol decides the goal's state and
+  whether an answer goes unreviewed in one place, where the translator and the
+  review each read the session their own way, and leaves telling reasoning
+  apart in a reply to the Responses code. smol draws each region of its screen
+  in a function of its own. A scripted run through every state of a goal and
+  the scenarios before it sent the same ACP messages and requests to the model
+  before and after, and the TUI showed the same screens.
+
 ## 0.17.8 - 2026-12-17
 
 - The compaction tests start from where compaction now does, earlier by what
