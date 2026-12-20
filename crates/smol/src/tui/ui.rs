@@ -52,14 +52,165 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let [beside, sidebar] = Layout::horizontal(columns).areas(body);
     let conversation = if narrow { body } else { beside };
 
-    let title = match app.session.title.as_str() {
-        "" => "new session",
-        title => title,
+    if !narrow {
+        draw_sidebar(frame, app, sidebar);
+    }
+    draw_conversation(frame, app, conversation, narrow);
+    draw_input(frame, app, input);
+    let highlighted = app.highlighted();
+    draw_choices(frame, app, conversation, highlighted);
+    draw_status(frame, app, status, highlighted);
+
+    theme::paint(frame.buffer_mut());
+}
+
+fn draw_sidebar(frame: &mut Frame, app: &App, sidebar: Rect) {
+    let side = panel();
+    let inner = side.inner(sidebar);
+    let width = usize::from(inner.width);
+
+    let cwd = tilde(&app.session.client.cwd);
+    let cwd = tail(&cwd, width);
+
+    // The row count is fixed, so rows hold their place even before data arrives
+    let stats = app.session.conversation.stats();
+    let turns = stats.turns.to_string();
+    let steps = stats.steps.to_string();
+    let turns = vec![Span::styled("turns ", DIM), Span::raw(turns)];
+    let steps = vec![Span::styled("steps ", DIM), Span::raw(steps)];
+    let counts = spread(turns, steps, width);
+
+    let tokens = stats.tokens.to_string();
+    let tokens = labeled("tokens", tokens, width);
+
+    let ratio = stats.ratio();
+    let mark = approx(stats);
+    let context = match (stats.context, stats.window) {
+        (Some(used), Some(window)) => {
+            let used = kilo(used);
+            let window = kilo(window);
+            match ratio {
+                Some(ratio) => {
+                    let share = ratio * 100.0;
+                    format!("{mark}{used} / {window} · {share:.0}%")
+                }
+                None => format!("? / {window}"),
+            }
+        }
+        (Some(used), None) => {
+            let used = kilo(used);
+            format!("{mark}{used}")
+        }
+        (None, _) => "–".to_owned(),
     };
+    let context = labeled("context", context, width);
+    let bar = gauge(ratio, width);
+
+    let mut lines = vec![
+        Line::styled(cwd, DIM),
+        Line::default(),
+        counts,
+        tokens,
+        context,
+        bar,
+    ];
+
+    if !app.session.mcp.is_empty() {
+        let section = Span::styled("MCP", HEADING);
+        let section = Line::from(section);
+        lines.extend([Line::default(), section]);
+    }
+    for server in &app.session.mcp {
+        let (dot, state) = match &server.state {
+            McpState::Off => (theme::COMMENT, Span::styled("off", DIM)),
+            McpState::Connecting => (theme::ORANGE, Span::styled("connecting", DIM)),
+            McpState::Connected { tools } => {
+                let tools = tool_count(*tools);
+                (theme::GREEN, Span::styled(tools, DIM))
+            }
+            McpState::Failed { .. } => (theme::RED, Span::styled("failed", RED)),
+            McpState::Unauthorized { .. } => (theme::YELLOW, Span::styled("unauthorized", YELLOW)),
+        };
+        let dot = Style::new().fg(dot);
+        let dot = Span::styled("● ", dot);
+        let name = Span::raw(server.name.clone());
+        let name = vec![dot, name];
+        let line = spread(name, vec![state], width);
+        lines.push(line);
+    }
+
+    if let Some(goal) = &app.session.goal {
+        let running = app.session.running();
+        let (color, state, reason) = match (&goal.state, running) {
+            (GoalState::Met, _) => (theme::GREEN, "met", None),
+            (_, true) => (theme::PURPLE, "active", None),
+            (GoalState::Waiting, false) => (theme::ORANGE, "waiting", None),
+            (GoalState::Blocked { reason }, false) => (theme::RED, "blocked", Some(reason)),
+            (GoalState::Open, false) => (theme::YELLOW, "paused", None),
+        };
+        let section = vec![Span::styled("Goal", HEADING)];
+        let state = vec![Span::styled(state, Style::new().fg(color))];
+        let section = spread(section, state, width);
+        lines.extend([Line::default(), section]);
+
+        let condition = one_line(&goal.condition, &app.session.client.cwd);
+        let condition = clipped(&condition, width);
+        lines.push(Line::raw(condition));
+        if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
+            let reason = one_line(reason, &app.session.client.cwd);
+            let reason = clipped(&reason, width);
+            lines.push(Line::styled(reason, DIM));
+        }
+    }
+
+    let programs = &app.session.programs;
+    if !programs.is_empty() {
+        let section = vec![Span::styled("Programs", HEADING)];
+        let count = vec![Span::styled(programs.len().to_string(), DIM)];
+        let section = spread(section, count, width);
+        lines.extend([Line::default(), section]);
+    }
+
+    let height = usize::from(inner.height);
+    let free = height.saturating_sub(lines.len());
+    let shown = match programs.len() > free {
+        true => free.saturating_sub(1),
+        false => programs.len(),
+    };
+    for (program, since) in &programs[..shown] {
+        let pid = format!("{} ", program.pid);
+        let seconds = since.elapsed().as_secs();
+        let elapsed = match seconds {
+            0..60 => format!("{seconds}s"),
+            60..3600 => format!("{}m", seconds / 60),
+            _ => format!("{}h", seconds / 3600),
+        };
+        // A command ends with what tells programs apart, such as the script it runs
+        let room = width.saturating_sub(pid.width() + 1 + elapsed.width());
+        let command = one_line(&program.command, &app.session.client.cwd);
+        let command = tail(&command, room);
+        let left = vec![Span::styled(pid, DIM), Span::raw(command)];
+        let right = vec![Span::styled(elapsed, DIM)];
+        let line = spread(left, right, width);
+        lines.push(line);
+    }
+
+    let hidden = programs.len() - shown;
+    if hidden > 0 {
+        let more = format!("… +{hidden} more");
+        lines.push(Line::styled(more, DIM));
+    }
+
+    frame.render_widget(side, sidebar);
+    let paragraph = Paragraph::new(lines);
+    frame.render_widget(paragraph, inner);
+}
+
+/// On a narrow screen the title also sums up what the sidebar shows
+fn draw_conversation(frame: &mut Frame, app: &mut App, conversation: Rect, narrow: bool) {
     let talk = &app.session.conversation;
     let mut block = panel();
     let mut usage_width = 0;
-
     if narrow {
         let stats = talk.stats();
         let mut usage = format!(" {}", stats.tokens);
@@ -95,150 +246,12 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         usage_width = usage.width();
         let usage = Line::styled(usage, DIM).right_aligned();
         block = block.title(usage);
-    } else {
-        let side = panel();
-        let inner = side.inner(sidebar);
-        let width = usize::from(inner.width);
-
-        let cwd = tilde(&app.session.client.cwd);
-        let cwd = tail(&cwd, width);
-
-        // The row count is fixed, so rows hold their place even before data arrives
-        let stats = talk.stats();
-        let turns = stats.turns.to_string();
-        let steps = stats.steps.to_string();
-        let turns = vec![Span::styled("turns ", DIM), Span::raw(turns)];
-        let steps = vec![Span::styled("steps ", DIM), Span::raw(steps)];
-        let counts = spread(turns, steps, width);
-
-        let tokens = stats.tokens.to_string();
-        let tokens = labeled("tokens", tokens, width);
-
-        let ratio = stats.ratio();
-        let mark = approx(stats);
-        let context = match (stats.context, stats.window) {
-            (Some(used), Some(window)) => {
-                let used = kilo(used);
-                let window = kilo(window);
-                match ratio {
-                    Some(ratio) => {
-                        let share = ratio * 100.0;
-                        format!("{mark}{used} / {window} · {share:.0}%")
-                    }
-                    None => format!("? / {window}"),
-                }
-            }
-            (Some(used), None) => {
-                let used = kilo(used);
-                format!("{mark}{used}")
-            }
-            (None, _) => "–".to_owned(),
-        };
-        let context = labeled("context", context, width);
-        let bar = gauge(ratio, width);
-
-        let mut lines = vec![
-            Line::styled(cwd, DIM),
-            Line::default(),
-            counts,
-            tokens,
-            context,
-            bar,
-        ];
-
-        if !app.session.mcp.is_empty() {
-            let section = Span::styled("MCP", HEADING);
-            let section = Line::from(section);
-            lines.extend([Line::default(), section]);
-        }
-        for server in &app.session.mcp {
-            let (dot, state) = match &server.state {
-                McpState::Off => (theme::COMMENT, Span::styled("off", DIM)),
-                McpState::Connecting => (theme::ORANGE, Span::styled("connecting", DIM)),
-                McpState::Connected { tools } => {
-                    let tools = tool_count(*tools);
-                    (theme::GREEN, Span::styled(tools, DIM))
-                }
-                McpState::Failed { .. } => (theme::RED, Span::styled("failed", RED)),
-                McpState::Unauthorized { .. } => {
-                    (theme::YELLOW, Span::styled("unauthorized", YELLOW))
-                }
-            };
-            let dot = Style::new().fg(dot);
-            let dot = Span::styled("● ", dot);
-            let name = Span::raw(server.name.clone());
-            let name = vec![dot, name];
-            let line = spread(name, vec![state], width);
-            lines.push(line);
-        }
-
-        if let Some(goal) = &app.session.goal {
-            let running = app.session.running();
-            let (color, state, reason) = match (&goal.state, running) {
-                (GoalState::Met, _) => (theme::GREEN, "met", None),
-                (_, true) => (theme::PURPLE, "active", None),
-                (GoalState::Waiting, false) => (theme::ORANGE, "waiting", None),
-                (GoalState::Blocked { reason }, false) => (theme::RED, "blocked", Some(reason)),
-                (GoalState::Open, false) => (theme::YELLOW, "paused", None),
-            };
-            let section = vec![Span::styled("Goal", HEADING)];
-            let state = vec![Span::styled(state, Style::new().fg(color))];
-            let section = spread(section, state, width);
-            lines.extend([Line::default(), section]);
-
-            let condition = one_line(&goal.condition, &app.session.client.cwd);
-            let condition = clipped(&condition, width);
-            lines.push(Line::raw(condition));
-            if let Some(reason) = reason.filter(|reason| !reason.is_empty()) {
-                let reason = one_line(reason, &app.session.client.cwd);
-                let reason = clipped(&reason, width);
-                lines.push(Line::styled(reason, DIM));
-            }
-        }
-
-        let programs = &app.session.programs;
-        if !programs.is_empty() {
-            let section = vec![Span::styled("Programs", HEADING)];
-            let count = vec![Span::styled(programs.len().to_string(), DIM)];
-            let section = spread(section, count, width);
-            lines.extend([Line::default(), section]);
-        }
-
-        let height = usize::from(inner.height);
-        let free = height.saturating_sub(lines.len());
-        let shown = match programs.len() > free {
-            true => free.saturating_sub(1),
-            false => programs.len(),
-        };
-        for (program, since) in &programs[..shown] {
-            let pid = format!("{} ", program.pid);
-            let seconds = since.elapsed().as_secs();
-            let elapsed = match seconds {
-                0..60 => format!("{seconds}s"),
-                60..3600 => format!("{}m", seconds / 60),
-                _ => format!("{}h", seconds / 3600),
-            };
-            // A command ends with what tells programs apart, such as the script it runs
-            let room = width.saturating_sub(pid.width() + 1 + elapsed.width());
-            let command = one_line(&program.command, &app.session.client.cwd);
-            let command = tail(&command, room);
-            let left = vec![Span::styled(pid, DIM), Span::raw(command)];
-            let right = vec![Span::styled(elapsed, DIM)];
-            let line = spread(left, right, width);
-            lines.push(line);
-        }
-
-        let hidden = programs.len() - shown;
-        if hidden > 0 {
-            let more = format!("… +{hidden} more");
-            lines.push(Line::styled(more, DIM));
-        }
-
-        frame.render_widget(side, sidebar);
-        let paragraph = Paragraph::new(lines);
-        frame.render_widget(paragraph, inner);
     }
 
+    let title = match app.session.title.as_str() {
+        "" => "new session",
+        title => title,
+    };
     // Two corners, a space on each side of the title and at least one cell of border line
     let taken = usage_width + 5;
     let room = usize::from(conversation.width).saturating_sub(taken);
@@ -412,7 +425,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             selection.highlight(rows, top, inner, buffer);
         }
     }
+}
 
+fn draw_input(frame: &mut Frame, app: &mut App, input: Rect) {
     let draft = &mut app.draft;
     let placeholder = match draft.shell {
         true => "Run a shell command · backspace goes back",
@@ -452,77 +467,82 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let position = Position::new(inner.x + col, inner.y + row);
     frame.set_cursor_position(position);
     app.input_area = input;
+}
 
-    let highlighted = app.highlighted();
+fn draw_choices(frame: &mut Frame, app: &mut App, conversation: Rect, highlighted: Option<usize>) {
     app.choices_area = Rect::default();
     app.scroll_at = None;
     let marquee = app.marquee.take();
-    if let Some(highlighted) = highlighted {
-        let choices = &app.choices;
-        let count = choices.len();
-        // Borders, padding, the selection pointer and the gap between columns
-        let chrome = 2 + 2 + 2 + 2;
-        let labels = choices.iter().map(|choice| choice.label.width());
-        let label_width = labels.max().unwrap_or(0);
-        let details = choices.iter().map(|choice| choice.detail.width());
-        let detail_width = details.max().unwrap_or(0);
-        let inside = conversation.inner(Margin::new(1, 1));
-        let room = usize::from(inside.width).saturating_sub(chrome);
-        let (label_width, detail_width) = widths(label_width, detail_width, room);
+    let Some(highlighted) = highlighted else {
+        return;
+    };
 
-        let picked = &choices[highlighted].label;
-        let since = match marquee {
-            Some((shown, at)) if shown == *picked => at,
-            _ => Instant::now(),
-        };
-        app.marquee = Some((picked.clone(), since));
-        let elapsed = since.elapsed();
-        let (rolling, changes) = rolled(picked, label_width, elapsed);
-        app.scroll_at = changes.map(|changes| since + changes);
+    let choices = &app.choices;
+    let count = choices.len();
+    // Borders, padding, the selection pointer and the gap between columns
+    let chrome = 2 + 2 + 2 + 2;
+    let labels = choices.iter().map(|choice| choice.label.width());
+    let label_width = labels.max().unwrap_or(0);
+    let details = choices.iter().map(|choice| choice.detail.width());
+    let detail_width = details.max().unwrap_or(0);
+    let inside = conversation.inner(Margin::new(1, 1));
+    let room = usize::from(inside.width).saturating_sub(chrome);
+    let (label_width, detail_width) = widths(label_width, detail_width, room);
 
-        let listed = count.min(MAX_CHOICE_ROWS);
-        let height = (listed as u16 + 2).min(inside.height);
-        let width = (label_width + detail_width + chrome) as u16;
-        let area = Rect {
-            y: inside.bottom().saturating_sub(height),
-            width: width.min(inside.width),
-            height,
-            ..inside
-        };
+    let picked = &choices[highlighted].label;
+    let since = match marquee {
+        Some((shown, at)) if shown == *picked => at,
+        _ => Instant::now(),
+    };
+    app.marquee = Some((picked.clone(), since));
+    let elapsed = since.elapsed();
+    let (rolling, changes) = rolled(picked, label_width, elapsed);
+    app.scroll_at = changes.map(|changes| since + changes);
 
-        // Clear wipes the background color too
-        let ground = Style::new().bg(theme::BG);
-        let mut block = panel().border_style(ACCENT).style(ground);
-        if count > listed {
-            let position = format!(" {}/{count} ", highlighted + 1);
-            let position = Line::styled(position, DIM).right_aligned();
-            block = block.title_bottom(position);
-        }
+    let listed = count.min(MAX_CHOICE_ROWS);
+    let height = (listed as u16 + 2).min(inside.height);
+    let width = (label_width + detail_width + chrome) as u16;
+    let area = Rect {
+        y: inside.bottom().saturating_sub(height),
+        width: width.min(inside.width),
+        height,
+        ..inside
+    };
 
-        let mut items = Vec::new();
-        for (index, choice) in choices.iter().enumerate() {
-            let label = match index == highlighted {
-                true => rolling.clone(),
-                false => fitted(&choice.label, label_width),
-            };
-            let label = Span::raw(label + "  ");
-            let detail = fitted(&choice.detail, detail_width);
-            let detail = Span::styled(detail, DIM);
-            let line = Line::from(vec![label, detail]);
-            items.push(ListItem::new(line));
-        }
-        let pointer = Span::styled("❯ ", PINK);
-        let selected = BOLD.bg(theme::LINE);
-        let list = List::new(items)
-            .block(block)
-            .highlight_symbol(pointer)
-            .highlight_style(selected);
-
-        frame.render_widget(Clear, area);
-        frame.render_stateful_widget(list, area, &mut app.highlight);
-        app.choices_area = area;
+    // Clear wipes the background color too
+    let ground = Style::new().bg(theme::BG);
+    let mut block = panel().border_style(ACCENT).style(ground);
+    if count > listed {
+        let position = format!(" {}/{count} ", highlighted + 1);
+        let position = Line::styled(position, DIM).right_aligned();
+        block = block.title_bottom(position);
     }
 
+    let mut items = Vec::new();
+    for (index, choice) in choices.iter().enumerate() {
+        let label = match index == highlighted {
+            true => rolling.clone(),
+            false => fitted(&choice.label, label_width),
+        };
+        let label = Span::raw(label + "  ");
+        let detail = fitted(&choice.detail, detail_width);
+        let detail = Span::styled(detail, DIM);
+        let line = Line::from(vec![label, detail]);
+        items.push(ListItem::new(line));
+    }
+    let pointer = Span::styled("❯ ", PINK);
+    let selected = BOLD.bg(theme::LINE);
+    let list = List::new(items)
+        .block(block)
+        .highlight_symbol(pointer)
+        .highlight_style(selected);
+
+    frame.render_widget(Clear, area);
+    frame.render_stateful_widget(list, area, &mut app.highlight);
+    app.choices_area = area;
+}
+
+fn draw_status(frame: &mut Frame, app: &App, status: Rect, highlighted: Option<usize>) {
     let model = app.session.model();
     let name = match app.session.effort() {
         Some(effort) => format!(" · {model} · {effort}"),
@@ -577,8 +597,6 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let width = usize::from(status.width);
     let line = spread(brand, help, width);
     frame.render_widget(line, status);
-
-    theme::paint(frame.buffer_mut());
 }
 
 /// The first word of each part is the key

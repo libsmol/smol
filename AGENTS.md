@@ -42,7 +42,7 @@ A Rust workspace (edition 2021) whose code from the model runs in a pinned CPyth
 
 ## Code rules
 
-1. Code used once is not split into a function; write it where it is used so it reads top to bottom. Exceptions: trait implementations, cross-module or public APIs, recursion, functions passed as values, pure functions with their own unit tests, and helpers shared by several tests.
+1. Code used once is not split into a function; write it where it is used so it reads top to bottom. Exceptions: trait implementations, cross-module or public APIs, recursion, functions passed as values, pure functions with their own unit tests, helpers shared by several tests, and the regions of a frame that draw independently.
 2. Don't pass call results or long expressions directly as arguments, as in `f(g(x), h(y)?)`; bind them to named locals first. Exceptions: constructing types and enum variants, and wrappers like `Box::new`/`Arc::new`, may be arguments or wrap a call directly; test helpers that build data, and accessors and conversions (`to_owned`, `join`, `clone` and the like), may be arguments; assert macros are exempt.
 3. Leave a blank line between logical steps (setup, work, cleanup, return), and keep line length and density even.
 4. Names have at most 3 words: functions, types, fields, constants and test names alike. Upper limits are `MAX_*` and lower limits `MIN_*`, with `_BYTES`, `_CHARS`, `_LINES` or `_ROWS` appended for units; waits and timeouts are `*_WAIT` and intervals `*_EVERY`; names that mirror a third-party library's parameters follow the library.
