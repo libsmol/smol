@@ -468,12 +468,13 @@ impl Conversation {
             Err(error) => error,
         };
 
-        // The agent doesn't record a refused task, and it won't count after a resume either
+        // The agent doesn't record a refused task, and it won't count after a resume either,
+        // while a refused command opened no turn
         let refused = matches!(
             error.downcast_ref::<Refusal>(),
             Some(Refusal::InvalidParams(_))
         );
-        if refused {
+        if refused && self.unstarted() {
             self.stats.turns = self.stats.turns.saturating_sub(1);
         }
 

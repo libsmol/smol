@@ -56,6 +56,8 @@ pub(crate) enum Ask {
     DropGoal,
     /// Hands the programs that ended a turn
     Programs,
+    /// Compacts the conversation at once, with the user's instructions for the summary
+    Compact(String),
 }
 
 pub(crate) struct Shell {
@@ -381,6 +383,9 @@ impl Session {
                 }
                 None
             }
+            Ask::Compact(instructions) => {
+                return self.compact(prompt.id, prompt.turn, instructions).await;
+            }
         };
 
         // One the user interrupted before it started is still recorded and ends as interrupted
@@ -447,6 +452,33 @@ impl Session {
         };
         info!("turn: {ended}");
         finish(peer, &prompt.id, stop);
+    }
+
+    async fn compact(&mut self, id: Value, turn: u64, instructions: String) {
+        self.agent.interrupt.begin(turn);
+        let servers = self.servers.installed();
+        let worker = &mut self.worker;
+        let memory = &mut self.memory;
+        let compacting =
+            self.agent
+                .compact(worker, &servers, memory, &instructions, &mut self.keeper);
+        let compacted = compacting.await;
+
+        let peer = &self.keeper.app.peer;
+        let (stop, ended) = match compacted {
+            Ok(true) => (StopReason::EndTurn, "compacted"),
+            Ok(false) => (StopReason::Cancelled, "interrupted"),
+            Err(error @ Error::InvalidParams(_)) => {
+                info!("turn: refused, {error}");
+                return peer.respond(&id, Err(error));
+            }
+            Err(error) => {
+                error!("turn: failed, {error}");
+                return peer.respond(&id, Err(error));
+            }
+        };
+        info!("turn: {ended}");
+        finish(peer, &id, stop);
     }
 
     async fn shell(&mut self, shell: Shell) {
@@ -706,7 +738,7 @@ mod tests {
     use crate::tests::temp_dir;
     use crate::utils::block_on;
     use crate::Error;
-    use reaper::wire::GOAL;
+    use reaper::wire::{COMPACT, GOAL};
     use serde_json::{json, Value};
     use std::fs;
     use std::io::{self, BufRead, BufReader, Read, Write};
@@ -1104,6 +1136,47 @@ mod tests {
         let state = |message: &Value| message["params"]["goal"]["state"].clone();
         let states: Vec<Value> = seen.iter().filter(announced).map(state).collect();
         assert_eq!(states, [json!("open"), json!("blocked"), Value::Null]);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A prompt marked to compact summarizes the conversation with the instructions it holds, and
+    /// one with nothing to summarize is refused
+    #[test]
+    fn compact_marked() {
+        let dir = temp_dir("compact");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&asked);
+        let api = model_server(move |body| {
+            if system_prompt(body) == titler() {
+                return Ok("Café count".to_owned());
+            }
+            let messages = body["messages"].as_array().cloned().unwrap_or_default();
+            let last = messages.last().cloned().unwrap_or_default();
+            let text = last["content"].as_str().unwrap_or_default();
+            seen.lock().expect("asked").push(text.to_owned());
+            Ok("2 cafés".to_owned())
+        });
+        let instructions = "Keep the café prices";
+        let running = async {
+            let mut connection = Connection::open(&dir, &api, M1);
+            let session = connection.new_session().await;
+            let marked = |prompt: Value| json!({"sessionId": session, "prompt": prompt, "_meta": {COMPACT: true}});
+            let early = connection
+                .request("session/prompt", marked(json!([])))
+                .await;
+            connection.prompt(&session, "Count the cafés").await;
+            let text = json!([{"type": "text", "text": instructions}]);
+            let compacted = connection.request("session/prompt", marked(text)).await;
+            connection.close().await;
+            (early, compacted)
+        };
+        let (early, compacted) = block_on(running);
+
+        assert_eq!(early["error"]["code"], -32602, "{early}");
+        assert_eq!(compacted["result"]["stopReason"], "end_turn", "{compacted}");
+        let asked = asked.lock().expect("asked");
+        let summarize = prompt::summarize(false, instructions);
+        assert_eq!(asked.last(), Some(&summarize), "{asked:?}");
         fs::remove_dir_all(&dir).ok();
     }
 }

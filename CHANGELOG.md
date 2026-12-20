@@ -7,6 +7,26 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- `:compact` summarizes what the model has seen at once, as compaction does on
+  its own before the window fills, and `:compact <instructions>` tells the
+  summary what to keep or leave out. The model goes on from the summary with
+  its Python session as it was, and what you ran since its last answer follows
+  the summary as it is. Every step reads the whole conversation again, so
+  compacting when you move on to something else makes the steps that follow
+  cheaper and faster: in a session here that ran 306 tasks over five days,
+  steps read a median of 471k tokens. It also works for a model without
+  `context`, which never compacts on its own. With deepseek the summary
+  request read 88 to 91% of its input from the cache, the summary followed
+  the instructions, also ones written in another language than the tasks, and
+  the next tasks went on from it. Other ACP clients ask for it with a prompt
+  marked `_smol/compact`, whose text holds the instructions.
+- The message after a summary names the task it retells `[Latest task]`, where
+  it said `[Current task]`, as a summary asked for between turns comes after
+  that task's answer. With deepseek a task that compacted twice before its
+  answer read its file to the end and answered right under either label.
+
 ## 0.17.9 - 2026-12-20
 
 - Nothing changes in what smol does. libsmol decides the goal's state and

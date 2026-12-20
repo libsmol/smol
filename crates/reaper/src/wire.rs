@@ -16,6 +16,9 @@ pub const PROGRAMS: &str = "_smol/programs";
 /// Sent with the goal whenever it changes, and set to `true` on the prompt that sets the goal
 /// to its content, or drops it when empty, and on the user chunk of the task that set it
 pub const GOAL: &str = "_smol/goal";
+/// Set to `true` on the prompt that compacts the conversation at once, whose content is the user's
+/// instructions for the summary
+pub const COMPACT: &str = "_smol/compact";
 /// Marks a user chunk that amends the task, with the value `true`
 pub const UPDATE: &str = "_smol/update";
 /// Replied to like a prompt, and marks its tool calls with `true`

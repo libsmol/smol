@@ -713,7 +713,7 @@ pub(crate) struct Visible<'a> {
     pub(crate) summary: Option<&'a SummaryStep>,
     /// The goal still open when the summary was made, if it took in the goal's task
     goal: Option<&'a TaskStep>,
-    /// The task at work when the summary was made, if it took that task in
+    /// The latest task when the summary was made, if it took that task in
     task: Option<&'a TaskStep>,
     /// What arrived for that task that the summary took in too
     updates: Vec<&'a str>,

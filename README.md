@@ -146,7 +146,7 @@ first one is the default.
 | `api` | Base URL. Without it the model goes to `https://api.openai.com/v1` and `OPENAI_API_KEY` is used when `api_key` is missing. |
 | `api_key` | Sent as a bearer token. `"none"` or empty sends no key. |
 | `id` | The model name the endpoint expects. |
-| `context` | Context window in tokens. With it, older steps are summarized before the window fills; without it, nothing is compacted. |
+| `context` | Context window in tokens. With it, older steps are summarized before the window fills; without it, only `:compact` summarizes them. |
 | `max_tokens` | Output limit per reply, sent to Responses as `max_output_tokens`. Some providers count reasoning in it, so a small value can cut a reply off mid-thought. OpenAI's reasoning models (o-series, gpt-5) refuse it through Chat Completions; leave it out there. |
 | `effort` | Sent as `reasoning_effort`, or to Responses as `reasoning.effort`, and shown after the model's name. |
 | `efforts` | The efforts `:effort` can switch among, such as `["low", "high", "max"]`; they must include `effort`. Without it the effort stays as set. |
@@ -192,6 +192,11 @@ Run `smol` in the directory you want to work in, then type a task.
   a condition that names its proof, such as "`pytest -q` exits 0 and nothing in
   tests/ changes", is judged more reliably; it can't tell that a test was
   edited to pass.
+- `:compact` summarizes what the model has seen at once, as it does on its own
+  before the window fills, and the model goes on from the summary with the
+  Python session as it was. Every step reads the whole conversation again, so
+  compacting when you move on to something else makes the steps that follow
+  cheaper and faster. `:compact <instructions>` tells the summary what to keep.
 - Paths written as `@path` are attached to the message.
 - `ctrl+v` (`alt+v` on Windows, where the terminal keeps `ctrl+v`) pastes the
   image on the clipboard into the message as `[image #1]`, and the model gets
@@ -216,6 +221,7 @@ Run `smol` in the directory you want to work in, then type a task.
 | `:effort <level>` | Switch the reasoning effort among the model's `efforts`. `:effort` lists them. |
 | `:mcp <on\|off> <server>` | Turn an MCP server on (again) or off. `:mcp` lists them. |
 | `:goal <condition>` | Keep working until a review finds the condition met. `:goal clear` drops the goal. |
+| `:compact [instructions]` | Summarize the conversation now, keeping what the instructions ask for. |
 | `:quit` | Quit. |
 
 `smol "<task>"` starts with a task, `smol --resume latest` resumes the last

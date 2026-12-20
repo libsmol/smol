@@ -17,7 +17,7 @@ use agent_client_protocol_schema::v1::{
 };
 use agent_client_protocol_schema::ProtocolVersion;
 use reaper::cause;
-use reaper::wire::{self, Addressed, BACKGROUND, GOAL, SHELL};
+use reaper::wire::{self, Addressed, BACKGROUND, COMPACT, GOAL, SHELL};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -313,15 +313,17 @@ impl Router {
                 let marked =
                     |name| meta.and_then(|meta| meta.get(name)) == Some(&Value::Bool(true));
                 let background = marked(BACKGROUND);
+                let compact = marked(COMPACT);
                 let goal = marked(GOAL);
                 let task = task_of(request.prompt);
                 // An empty goal drops the goal
                 let empty = task.text.trim().is_empty() && task.mentions.is_empty();
-                let ask = match (background, goal, empty) {
-                    (true, _, _) => Ask::Programs,
-                    (false, true, true) => Ask::DropGoal,
-                    (false, true, false) => Ask::Task(Task { goal: true, ..task }),
-                    (false, false, _) => Ask::Task(task),
+                let ask = match (background, compact, goal, empty) {
+                    (true, _, _, _) => Ask::Programs,
+                    (false, true, _, _) => Ask::Compact(task.text),
+                    (false, false, true, true) => Ask::DropGoal,
+                    (false, false, true, false) => Ask::Task(Task { goal: true, ..task }),
+                    (false, false, false, _) => Ask::Task(task),
                 };
 
                 let session = &request.session_id.0;

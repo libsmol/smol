@@ -143,6 +143,32 @@ impl Agent {
         task: Option<Task>,
         sink: &mut dyn Sink,
     ) -> Result<Option<String>> {
+        let mut turn = self.turn(worker, servers, memory, sink);
+        turn.run(task).await
+    }
+
+    /// Summarizes the conversation at once, as `instructions` ask, and gives false when
+    /// interrupted
+    pub(crate) async fn compact(
+        &self,
+        worker: &mut Worker,
+        servers: &[&Added],
+        memory: &mut AgentMemory,
+        instructions: &str,
+        sink: &mut dyn Sink,
+    ) -> Result<bool> {
+        let mut turn = self.turn(worker, servers, memory, sink);
+        turn.compact_asked(instructions).await
+    }
+
+    /// The summary request goes on from the next step's, so both send this system prompt
+    fn turn<'a>(
+        &'a self,
+        worker: &'a mut Worker,
+        servers: &'a [&'a Added],
+        memory: &'a mut AgentMemory,
+        sink: &'a mut dyn Sink,
+    ) -> Turn<'a> {
         let takes = |kind| self.model.takes(kind);
         let workplace = worker.workplace();
         let system = prompt::system(
@@ -154,15 +180,14 @@ impl Agent {
             &takes,
         );
 
-        let mut turn = Turn {
+        Turn {
             agent: self,
             worker,
             servers,
             memory,
             system,
             sink,
-        };
-        turn.run(task).await
+        }
     }
 }
 
@@ -754,6 +779,19 @@ pub(crate) mod tests {
             let probe = &mut self.probe;
             let running = self.agent.run(&mut self.worker, &[], memory, task, probe);
             block_on(running)
+        }
+
+        /// Compacts as the user asks, keeping what `instructions` ask for
+        pub(crate) fn compacted(
+            &mut self,
+            memory: &mut AgentMemory,
+            instructions: &str,
+        ) -> Result<bool> {
+            let probe = &mut self.probe;
+            let compacting = self
+                .agent
+                .compact(&mut self.worker, &[], memory, instructions, probe);
+            block_on(compacting)
         }
 
         /// Compacts only, with an empty system prompt

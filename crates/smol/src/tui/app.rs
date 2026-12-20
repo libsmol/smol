@@ -174,6 +174,7 @@ enum Command {
     Mcp(bool, String),
     Goal(String),
     DropGoal,
+    Compact(String),
     Shell(String),
     Quit,
     Invalid(String),
@@ -221,6 +222,7 @@ impl Command {
             },
             (Self::Goal(_), "clear") => Some(Self::DropGoal),
             (Self::Goal(_), condition) => Some(Self::Goal(condition.to_owned())),
+            (Self::Compact(_), instructions) => Some(Self::Compact(instructions.to_owned())),
             _ => None,
         };
         if parsed.is_some() {
@@ -251,7 +253,7 @@ impl Spec {
     }
 }
 
-static COMMANDS: [Spec; 7] = [
+static COMMANDS: [Spec; 8] = [
     Spec {
         name: ":new",
         args: "",
@@ -287,6 +289,12 @@ static COMMANDS: [Spec; 7] = [
         args: " <condition|clear>",
         summary: "keep working until a review finds the condition met",
         bare: Command::Goal(String::new()),
+    },
+    Spec {
+        name: ":compact",
+        args: " [instructions]",
+        summary: "summarize the conversation to free up context",
+        bare: Command::Compact(String::new()),
     },
     Spec {
         name: ":quit",
@@ -456,6 +464,10 @@ impl App {
             Command::DropGoal => {
                 let dropped = self.session.drop_goal();
                 dropped.map(|()| "goal: dropped".to_owned())
+            }
+            Command::Compact(instructions) => {
+                self.viewport.back = 0;
+                return self.session.compact(instructions);
             }
             Command::Shell(command) => {
                 self.viewport.back = 0;

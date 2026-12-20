@@ -296,6 +296,12 @@ impl Session {
         Ok(())
     }
 
+    /// Shows only the compaction, as a resumed session does
+    pub(crate) fn compact(&mut self, instructions: &str) {
+        self.run = Some(Run::new());
+        self.client.compact(&self.id, instructions);
+    }
+
     /// The image's number, or why it isn't one smol pastes
     pub(crate) fn paste_image(&mut self, data: Vec<u8>) -> Result<usize, String> {
         let format = image::guess_format(&data).ok();

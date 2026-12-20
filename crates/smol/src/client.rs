@@ -12,7 +12,7 @@ use agent_client_protocol_schema::ProtocolVersion;
 use anyhow::{anyhow, bail, Result};
 use reaper::wire::{
     Addressed, Goal, GoalUpdate, McpState, McpStatus, Notice, Program, Programs, Queued, Servers,
-    Shell, BACKGROUND, GOAL, IMAGES, MCP, NOTICE, PROGRAMS, QUEUED, SHELL,
+    Shell, BACKGROUND, COMPACT, GOAL, IMAGES, MCP, NOTICE, PROGRAMS, QUEUED, SHELL,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -592,20 +592,30 @@ impl Client {
 
     /// Sets the goal to `blocks`, or drops it when there are none
     pub(crate) fn goal(&self, session: &str, blocks: Vec<ContentBlock>) {
-        let session = session.to_owned();
-        let marked = (GOAL.to_owned(), json!(true));
-        let meta = Meta::from_iter([marked]);
-        let request = PromptRequest::new(session, blocks).meta(meta);
-        let method = AGENT_METHOD_NAMES.session_prompt;
-        self.start_turn(method, request);
+        self.marked(session, blocks, GOAL);
+    }
+
+    /// Compacts the conversation at once, as `instructions` ask
+    pub(crate) fn compact(&self, session: &str, instructions: &str) {
+        let mut blocks = Vec::new();
+        if !instructions.is_empty() {
+            let text = ContentBlock::from(instructions);
+            blocks.push(text);
+        }
+        self.marked(session, blocks, COMPACT);
     }
 
     /// Hands the next turn to the programs the code left running that ended
     pub(crate) fn background(&self, session: &str) {
+        self.marked(session, Vec::new(), BACKGROUND);
+    }
+
+    /// A prompt that `mark` says what to do with
+    fn marked(&self, session: &str, blocks: Vec<ContentBlock>, mark: &str) {
         let session = session.to_owned();
-        let marked = (BACKGROUND.to_owned(), json!(true));
+        let marked = (mark.to_owned(), json!(true));
         let meta = Meta::from_iter([marked]);
-        let request = PromptRequest::new(session, Vec::new()).meta(meta);
+        let request = PromptRequest::new(session, blocks).meta(meta);
         let method = AGENT_METHOD_NAMES.session_prompt;
         self.start_turn(method, request);
     }

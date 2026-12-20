@@ -6,7 +6,7 @@ use crate::steps::{
 };
 use crate::utils::truncated;
 use crate::worker::Globals;
-use crate::Result;
+use crate::{Error, Result};
 use std::time::Instant;
 use tracing::{info, warn};
 
@@ -44,7 +44,7 @@ impl Turn<'_> {
         let reserve = reserve.max(limit);
         // The summary request goes on from the conversation with the instruction and leaves its
         // reply the room of a step's, so compaction starts that much earlier, within the same half
-        let size = text_bytes(&prompt::summarize(true));
+        let size = text_bytes(&prompt::summarize(true, ""));
         let asking = estimate(size);
         let early = asking + headroom;
         let early = early.min((left / 2).saturating_sub(reserve));
@@ -68,11 +68,55 @@ impl Turn<'_> {
             }
             kept += 1;
         }
+        let unseen = self.unseen(left / 2);
+        let kept = kept.max(unseen);
 
-        // Steps after the model's last reply are unseen and stay unsummarized
-        // unless together they pass half of what the system prompt leaves
-        let mut unseen = 0;
-        let mut pending = 0;
+        let fits = used + asking + reserve <= window;
+        match self.summarize(kept, "", fits).await {
+            Ok(_) | Err(Failure::Interrupted) => Ok(()),
+            // The step still runs while the conversation and the output limit fit
+            Err(Failure::Model(error)) if used + limit < window => {
+                warn!("compact: failed, {error}");
+                Ok(())
+            }
+            Err(Failure::Model(error)) => Err(error.into()),
+        }
+    }
+
+    /// Summarizes every step the model has seen, as the user asked with `instructions`, and gives
+    /// false when interrupted
+    pub(crate) async fn compact_asked(&mut self, instructions: &str) -> Result<bool> {
+        if self.agent.interrupt.triggered() {
+            return Ok(false);
+        }
+
+        let window = self.agent.model.context_window();
+        let size = text_bytes(&self.system);
+        let system = estimate(size);
+        let left = window.map_or(u64::MAX, |window| window.saturating_sub(system));
+        let kept = self.unseen(left / 2);
+
+        // Compaction keeps the conversation short of where the summary request no longer fits,
+        // and one a server refuses still falls back to the transcript
+        match self.summarize(kept, instructions, true).await {
+            Ok(true) => Ok(true),
+            Ok(false) => {
+                let message = "compact: nothing to summarize yet".to_owned();
+                Err(Error::InvalidParams(message))
+            }
+            Err(Failure::Interrupted) => Ok(false),
+            Err(Failure::Model(error)) => Err(error.into()),
+        }
+    }
+
+    /// How many of the latest steps the model hasn't seen, which stay unsummarized unless together
+    /// they pass `max` tokens
+    fn unseen(&self, max: u64) -> usize {
+        let model = &*self.agent.model;
+        let takes = |kind| model.takes(kind);
+        let visible = self.memory.visible();
+        let mut size = 0;
+        let mut count = 0;
         for step in visible.steps.iter().rev() {
             // The model hasn't seen what came of a reply's calls or error, nor any other step
             let reported = match step {
@@ -86,21 +130,35 @@ impl Turn<'_> {
 
             let messages = step.messages(&mut 0, &takes);
             let sent = bytes(&messages);
-            unseen += estimate(sent);
-            if unseen > left / 2 {
+            size += estimate(sent);
+            if size > max {
                 break;
             }
-            pending += 1;
+            count += 1;
             // The model has seen everything before this step
             if reported {
                 break;
             }
         }
-        let kept = kept.max(pending);
+        count
+    }
 
+    /// Summarizes the visible steps but the last `kept`, as the user's `instructions` ask, in the
+    /// next step's request with the instruction after it when that `fits`, giving false when none
+    /// is older and leaving a failure, which may end the turn, for the caller to log
+    async fn summarize(
+        &mut self,
+        kept: usize,
+        instructions: &str,
+        fits: bool,
+    ) -> Result<bool, Failure> {
+        let model = &*self.agent.model;
+        let window = model.context_window();
+        let takes = |kind| model.takes(kind);
+        let visible = self.memory.visible();
         let older = &visible.steps[..visible.steps.len() - kept];
         if older.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         // A restart among the kept steps would read as undoing the names listed before them
         let restarted = visible.steps[older.len()..]
@@ -115,9 +173,9 @@ impl Turn<'_> {
         let mut start = 0;
 
         // As the next step's request with the instruction after it, which the prompt cache serves
-        if used + asking + reserve <= window {
-            let mut request = self.memory.conversation(&self.system, &takes, Some(window));
-            let asked = prompt::summarize(kept > 0);
+        if fits {
+            let mut request = self.memory.conversation(&self.system, &takes, window);
+            let asked = prompt::summarize(kept > 0, instructions);
             request.push(ChatMessage::user(asked));
             let replying = retried(model, interrupt, &request, Purpose::Step, &mut *self.sink);
             let (replied, measured) = replying.await;
@@ -133,20 +191,24 @@ impl Turn<'_> {
                 Err(interrupted) => {
                     info!("compact: interrupted");
                     self.sink.event(Event::CompactEnd(Err(&interrupted)));
-                    return Ok(());
+                    return Err(interrupted);
                 }
             }
         }
 
         // Else the transcript goes in requests of their own, which chunk it oldest first with the
         // summary so far when it does not fit and cut only a step too big alone
+        let output = model.max_tokens();
         let summarizer = prompt::summarizer();
         while start < older.len() {
             // The request also holds the prompt and the summary so far
-            let asked = prompt::summary("", previous.as_deref(), true);
+            let asked = prompt::summary("", previous.as_deref(), true, instructions);
             let fixed = text_bytes(&summarizer) + text_bytes(&asked);
             let fixed = estimate(fixed);
-            let budget = transcript_budget(window, output, fixed);
+            let budget = match window {
+                Some(window) => transcript_budget(window, output, fixed),
+                None => u64::MAX,
+            };
 
             // Steps up to `end` fit and steps up to `over` do not
             let mut end = start + 1;
@@ -166,7 +228,7 @@ impl Turn<'_> {
             start = end;
 
             let trailing = kept > 0 && end == older.len();
-            let asked = prompt::summary(&transcript, previous.as_deref(), trailing);
+            let asked = prompt::summary(&transcript, previous.as_deref(), trailing, instructions);
             let request = [
                 ChatMessage::System(summarizer.clone()),
                 ChatMessage::user(asked),
@@ -184,19 +246,11 @@ impl Turn<'_> {
                 // A cut-off summary is kept too
                 Ok(text) => text,
                 Err(failure) => {
-                    match &failure {
-                        Failure::Interrupted => info!("compact: interrupted"),
-                        Failure::Model(error) => warn!("compact: failed, {error}"),
+                    if failure == Failure::Interrupted {
+                        info!("compact: interrupted");
                     }
                     self.sink.event(Event::CompactEnd(Err(&failure)));
-                    // The step still runs while the conversation and the output limit fit
-                    let Failure::Model(error) = failure else {
-                        return Ok(());
-                    };
-                    if used + limit < window {
-                        return Ok(());
-                    }
-                    return Err(error.into());
+                    return Err(failure);
                 }
             };
             usage.add(&measured);
@@ -230,7 +284,7 @@ impl Turn<'_> {
         };
 
         self.memory.steps.push(MemoryStep::Summary(summary));
-        let used = self.memory.tokens(&self.system, &takes, Some(window));
+        let used = self.memory.tokens(&self.system, &takes, window);
         let Some(MemoryStep::Summary(summary)) = self.memory.steps.last_mut() else {
             panic!("summary");
         };
@@ -240,7 +294,7 @@ impl Turn<'_> {
         self.sink.event(Event::CompactEnd(Ok(summary)));
         self.sink.saved(self.memory);
 
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -296,7 +350,7 @@ mod tests {
     use crate::agent::tests::{called, recorded, reply, Run, Script};
     use crate::model::{Generating, MediaKind, Model, ModelError, StreamDelta, TokenUsage};
     use crate::steps::tests::{asked, coded, metered, replied};
-    use crate::steps::{AgentMemory, AgentStep};
+    use crate::steps::{AgentMemory, AgentStep, Exit, ShellStep};
     use crate::tests::content;
     use crate::worker::Variable;
     use serde_json::json;
@@ -318,7 +372,7 @@ mod tests {
         let window = estimate(size) + 1000;
         let reserve = (window as f64 * RESERVE_SHARE) as u64;
         // Compaction starts earlier by what the summary request needs, within half of the 1000
-        let size = text_bytes(&prompt::summarize(true));
+        let size = text_bytes(&prompt::summarize(true, ""));
         let early = estimate(size) + reserve;
         let early = early.min(500_u64.saturating_sub(reserve));
         (window, window - reserve - early)
@@ -565,7 +619,7 @@ mod tests {
             let first = &requests[0];
             assert_eq!(first[..conversation.len()], conversation[..]);
             let asked = content(&first[conversation.len()]);
-            assert_eq!(asked, prompt::summarize(true));
+            assert_eq!(asked, prompt::summarize(true, ""));
             assert_eq!(first.len(), conversation.len() + 1);
             let fresh = requests.get(1).map(|request| content(&request[0]));
             let expected = (!forked).then(prompt::summarizer);
@@ -616,5 +670,49 @@ mod tests {
         let summarized = prompt::summarized(summary, None, &[]);
         let after = contents(&requests[3]);
         assert_eq!(after[1..], [summarized.as_str(), "x is 41.", "Add 1 to x"]);
+    }
+
+    /// A summary the user asks for takes in all the model has seen, also without a window, with
+    /// their instructions in the request, and is refused when nothing is older
+    #[test]
+    fn asked_keeps_unseen() {
+        let mut run = agent(None, vec![Ok(reply("Counted 2 cafés."))]);
+        let mut empty = AgentMemory::default();
+        let refused = run.agent.compacted(&mut empty, "");
+        assert!(
+            matches!(refused, Err(Error::InvalidParams(_))),
+            "{refused:?}"
+        );
+
+        let ran = ShellStep {
+            command: "ls".to_owned(),
+            shell: "sh".to_owned(),
+            output: "café.txt".to_owned(),
+            end: Exit::Exited(0),
+        };
+        let steps = vec![
+            MemoryStep::Task(asked("Count the cafés")),
+            MemoryStep::Action(Box::new(coded("print(cafés)", Some("2".to_owned())))),
+            MemoryStep::Action(Box::new(replied("2 cafés"))),
+            MemoryStep::Shell(ran),
+        ];
+        let mut memory = AgentMemory { steps };
+        let all = |_| true;
+        let conversation = memory.conversation("", &all, None);
+        let instructions = "Keep the café prices";
+        let compacted = run.agent.compacted(&mut memory, instructions);
+        assert!(matches!(compacted, Ok(true)), "{compacted:?}");
+
+        let Some(MemoryStep::Summary(summary)) = memory.steps.last() else {
+            panic!("{:?}", memory.steps);
+        };
+        assert_eq!(summary.kept, 1);
+        let requests = run.requests.lock().expect("requests");
+        let [request] = &requests[..] else {
+            panic!("{requests:?}");
+        };
+        assert_eq!(request[1..conversation.len()], conversation[1..]);
+        let sent = content(&request[conversation.len()]);
+        assert_eq!(sent, prompt::summarize(true, instructions));
     }
 }
