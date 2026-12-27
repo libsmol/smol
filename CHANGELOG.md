@@ -7,7 +7,7 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
-## Unreleased
+## 0.18.1 - 2026-12-27
 
 - After a summary the model can look up what it replaced: the message the
   summary leads with tells it of `recall(pattern, context=3)`, which returns the
