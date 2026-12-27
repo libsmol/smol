@@ -105,7 +105,7 @@ impl AddAssign for Tokens {
 impl Stats {
     pub(crate) fn ratio(&self) -> Option<f64> {
         let (tokens, window) = (self.context?, self.window?);
-        (!self.stale).then(|| tokens as f64 / window as f64)
+        (!self.stale).then_some(tokens as f64 / window as f64)
     }
 }
 
