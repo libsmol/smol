@@ -106,6 +106,14 @@ def _path(function, name, value):
     kind = type(value).__name__
     raise TypeError(f"{function}: {name} must be str or a path, not {kind}")
 
+def _context(function, value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        kind = type(value).__name__
+        raise TypeError(f"{function}: context must be int, not {kind}")
+    if value < 0:
+        raise ValueError(f"{function}: context must be 0 or more, not {value}")
+    return value
+
 @_builtin
 def edit(path: str | _os.PathLike, old: str, new: str) -> None:
     """Replaces old with new in a UTF-8 text file; unless old appears exactly once, raises ValueError and changes nothing.
@@ -236,11 +244,7 @@ def grep(pattern: str, path: str | _os.PathLike = ".", glob: str | None = None, 
     pattern = _str("grep", "pattern", pattern)
     path = "." if path is None else _path("grep", "path", path)
     glob = None if glob is None else _str("grep", "glob", glob)
-    if isinstance(context, bool) or not isinstance(context, int):
-        kind = type(context).__name__
-        raise TypeError(f"grep: context must be int, not {kind}")
-    if context < 0:
-        raise ValueError(f"grep: context must be 0 or more, not {context}")
+    context = _context("grep", context)
 
     matched, around = [], {}
     for name, number, line, hit in _grep(pattern, path, glob, context):
@@ -336,6 +340,45 @@ def help(request: object) -> None:
     text = "\n".join(parts)
     print(text, limit=None)
 
+@_builtin
+def recall(pattern: str, context: int = 3) -> str:
+    """Searches the conversation that summaries replaced and returns the matching lines with context=N lines around each, oldest first.
+
+    - pattern is a regex of Python re, matched line by line; (?i) ignores case, and "" matches every line.
+    - Lines come under the label of their entry, such as [Task], [Agent], [Code] or [Observation], with -- where lines between matches are left out.
+    - Returns "" when nothing matches; the conversation may word it differently, so try several wordings with |.
+    - Later entries override earlier ones."""
+    pattern = _str("recall", "pattern", pattern)
+    context = _context("recall", context)
+    try:
+        regex = _re.compile(pattern)
+    except _re.error as exc:
+        raise ValueError(f"recall: pattern: {exc}") from None
+
+    entries = _recall()
+    if not entries:
+        raise ValueError("recall: nothing was summarized yet")
+
+    blocks = []
+    for entry in entries:
+        label, _, body = entry.partition("\n")
+        # Attached files may hold \r\n, where $ must still match at the line end
+        lines = _re.split("\r?\n", body)
+        rows = [label]
+        end = 0
+        for number, line in enumerate(lines):
+            if not regex.search(line):
+                continue
+            start = max(end, number - context)
+            if end and start > end:
+                rows.append("--")
+            end = number + context + 1
+            rows += lines[start:end]
+        if end:
+            block = "\n".join(rows)
+            blocks.append(block.rstrip())
+    return "\n\n".join(blocks)
+
 _FUNCTIONS = []
 for _function in [edit, ls, grep, fetch, view, help]:
     _name = _function.__qualname__
@@ -343,3 +386,6 @@ for _function in [edit, ls, grep, fetch, view, help]:
     _summary = _inspect.getdoc(_function).split("\n\n")[0]
     _FUNCTIONS.append((_name, _header, _summary))
     vars(_builtins)[_name] = _function
+
+# Left out of _FUNCTIONS, as only the message a summary leads with tells the model of it
+_builtins.recall = recall

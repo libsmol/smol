@@ -1,6 +1,6 @@
 use crate::agent::{generate, retry, step_counts, Event, Failure, Streamed, Turn, MAX_RETRIES};
 use crate::model::{Finish, ModelError, Purpose, Sealed, StreamDelta, Unread, MAX_NAME_CHARS};
-use crate::prompt::TOOL;
+use crate::prompt::{self, TOOL};
 use crate::spawn::SHOWN_EVERY;
 use crate::steps::{
     estimate, text_bytes, AgentStep, Call, CallError, CodeResult, StepError, MAX_OBSERVATION_CHARS,
@@ -135,6 +135,12 @@ impl Turn<'_> {
             return Ok(step);
         }
 
+        let memory = &*self.memory;
+        let replaced = || {
+            let visible = memory.visible();
+            prompt::entries(&visible.replaced, usize::MAX)
+        };
+
         for index in 0..step.calls.len() {
             // An interrupt before this call runs skips it and every later one
             if self.agent.interrupt.triggered() {
@@ -152,7 +158,9 @@ impl Turn<'_> {
 
             let code = &call.code;
             let mut shown = |output: &str| self.sink.event(Event::Output(index, call, output));
-            let evaluating = self.worker.evaluate(code, self.servers, &mut shown);
+            let evaluating = self
+                .worker
+                .evaluate(code, self.servers, &replaced, &mut shown);
             let evaluated = evaluating.await;
             step.usage.duration += started.elapsed().as_secs_f64();
 
@@ -316,7 +324,6 @@ mod tests {
     use crate::agent::step::*;
     use crate::agent::tests::{called, recorded, reply, scripted, Script, ScriptedModel, Tested};
     use crate::model::{ChatMessage, TokenUsage};
-    use crate::prompt;
     use crate::steps::{AgentMemory, MemoryStep};
     use crate::tests::{content, Temp};
     use std::sync::{Arc, Mutex};

@@ -33,7 +33,7 @@ pub(crate) fn builtins(
     py: Python<'_>,
     copies: PathBuf,
     cwd: PathBuf,
-) -> PyResult<[(&'static str, Bound<'_, PyCFunction>); 5]> {
+) -> PyResult<[(&'static str, Bound<'_, PyCFunction>); 6]> {
     PLACES.set((copies, cwd)).ok();
 
     Ok([
@@ -42,6 +42,7 @@ pub(crate) fn builtins(
         ("_fetch", wrap_pyfunction!(get, py)?),
         ("_call", wrap_pyfunction!(call_tool, py)?),
         ("_view", wrap_pyfunction!(view, py)?),
+        ("_recall", wrap_pyfunction!(recall, py)?),
     ])
 }
 
@@ -106,6 +107,16 @@ fn call_tool<'py>(
         args: arguments,
         called,
     };
+    answered(py, call)
+}
+
+#[pyfunction]
+fn recall(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    answered(py, WorkerCall::Recall)
+}
+
+/// Waits for the agent's answer to `call`
+fn answered(py: Python<'_>, call: WorkerCall) -> PyResult<Bound<'_, PyAny>> {
     let calling = request(call);
     let result = wait(py, calling)?;
     let result = finish(py, result)?;

@@ -487,7 +487,7 @@ pub(crate) mod tests {
         let mut worker = block_on(starting).expect("worker");
 
         let mut ignore = |_: &str| {};
-        let evaluating = worker.evaluate(code, &[], &mut ignore);
+        let evaluating = worker.evaluate(code, &[], &Vec::new, &mut ignore);
         let output = block_on(evaluating).expect("evaluate");
         let printed = output.printed.shown(usize::MAX);
         assert_eq!(output.error, None, "{printed}");

@@ -873,7 +873,7 @@ pub(crate) mod tests {
         let mut run = recorded(replies, None, Box::new(|_| {}));
         let mut ignore = |_: &str| {};
         let code = "import os\nos._exit(1)";
-        let exiting = run.agent.worker.evaluate(code, &[], &mut ignore);
+        let exiting = run.agent.worker.evaluate(code, &[], &Vec::new, &mut ignore);
         block_on(exiting).expect("evaluate");
 
         let mut memory = AgentMemory::default();

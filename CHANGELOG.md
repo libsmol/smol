@@ -7,6 +7,18 @@ Sessions are saved with a format number. A release that changes the format says 
 here; sessions saved in an older format are no longer listed and can't be resumed,
 but their files stay in `~/.smol/projects` untouched.
 
+## Unreleased
+
+- After a summary the model can look up what it replaced: the message the
+  summary leads with tells it of `recall(pattern, context=3)`, which returns the
+  matching lines of the earlier messages, code and output with the lines around
+  them, under labels that say whose they are. It searches what the model saw, so
+  output that was cut stays cut. Sessions compacted before have it too, and one
+  that never compacted sends the model what it did before. With deepseek a
+  session opened again after it compacted gave all four settings asked for from
+  a file it had printed at its start and that was deleted since, where before it
+  knew none of them.
+
 ## 0.18.0 - 2026-12-20
 
 - `:compact` summarizes what the model has seen at once, as compaction does on

@@ -14,6 +14,7 @@ use reaper::wire::Program;
 use reaper::{cause, Member};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::future::{self, Future};
 use std::io;
@@ -378,12 +379,13 @@ impl Worker {
         }
     }
 
-    /// `shown` gets the clipped output so far now and then, and stopping before the code is sent
-    /// returns Err
+    /// `replaced` gives the entries `recall()` searches, `shown` gets the clipped output so far now
+    /// and then, and stopping before the code is sent returns Err
     pub(crate) async fn evaluate(
         &mut self,
         code: &str,
         servers: &[&Added],
+        replaced: &(dyn Fn() -> Vec<String> + Sync),
         shown: &mut (dyn FnMut(&str) + Send),
     ) -> Result<Evaluated, CallError> {
         let interrupt = self.interrupt.clone();
@@ -497,20 +499,23 @@ impl Worker {
                 Event::Call(number, call) => (number, call),
             };
 
-            let WorkerCall::Tool {
-                server,
-                tool,
-                args,
-                called,
-            } = call;
-            let found = servers.iter().find(|added| added.name == server);
-            let calling = match found {
-                Some(added) => (added.server.call)(tool, args, called),
-                None => {
-                    let reply = Err(NO_SERVER.to_owned());
-                    let called = Called::from(reply);
-                    let ready = future::ready(called);
-                    Box::pin(ready)
+            let ready = |reply: Reply| -> Calling {
+                let called = Called::from(reply);
+                Box::pin(future::ready(called))
+            };
+            let calling = match call {
+                WorkerCall::Tool {
+                    server,
+                    tool,
+                    args,
+                    called,
+                } => match servers.iter().find(|added| added.name == server) {
+                    Some(added) => (added.server.call)(tool, args, called),
+                    None => ready(Err(NO_SERVER.to_owned())),
+                },
+                WorkerCall::Recall => {
+                    let entries = replaced();
+                    ready(Ok(Value::from(entries)))
                 }
             };
             let abort = live.calls.spawn(async move { (number, calling.await) });
@@ -849,7 +854,7 @@ pub(crate) mod tests {
         fn eval(&mut self, code: &str) -> Shown {
             let mut ignore = |_: &str| {};
             let servers: Vec<&Added> = self.servers.iter().collect();
-            let evaluating = self.worker.evaluate(code, &servers, &mut ignore);
+            let evaluating = self.worker.evaluate(code, &servers, &Vec::new, &mut ignore);
             let output = block_on(evaluating).expect("evaluate");
             Shown {
                 printed: output.printed.shown(usize::MAX),
@@ -1135,7 +1140,7 @@ pub(crate) mod tests {
             for name in ['/etc/hostname', '../café.png', 'naïve.png']:\n    forge(name)";
         let mut worker = fresh();
         let mut ignore = |_: &str| {};
-        let evaluating = worker.evaluate(code, &[], &mut ignore);
+        let evaluating = worker.evaluate(code, &[], &Vec::new, &mut ignore);
         let output = block_on(evaluating).expect("evaluate");
         assert_eq!(output.error, None);
 
@@ -1304,6 +1309,42 @@ pub(crate) mod tests {
         let output = worker.eval("caller.join(5)\n[caller.is_alive(), replies]");
         let expected = format!("[False, ['slow.echo_text: {}']]", prompt::LEFT_BEHIND);
         assert_eq!(output.printed, expected);
+    }
+
+    /// Matches come under the label of their entry, which the pattern never matches itself
+    #[test]
+    fn entries_recalled() {
+        let mut worker = fresh();
+        let header = worker.eval("recall._smol_header");
+        assert_eq!(header.printed, prompt::RECALL);
+        let early = worker.eval("recall('café')");
+        assert!(
+            matches!(early.error, Some(CallError::Execution(_))),
+            "{:?}",
+            early.error
+        );
+
+        let entries = [
+            "[Task]\nKeep the café on 8443\r\nand not on 443",
+            "[Observation]\none\ntwo\ncafé 8443\nfour\nfive\nsix\nport 8443",
+            "[Goal dropped]",
+        ];
+        let replaced = || entries.map(str::to_owned).to_vec();
+        let mut recalled = |code: &str| {
+            let mut ignore = |_: &str| {};
+            let evaluating = worker.evaluate(code, &[], &replaced, &mut ignore);
+            let output = block_on(evaluating).expect("evaluate");
+            assert_eq!(output.error, None, "{code}");
+            output.printed.shown(usize::MAX)
+        };
+        let around = "[Task]\nKeep the café on 8443\nand not on 443\n\n\
+            [Observation]\ntwo\ncafé 8443\nfour\n--\nsix\nport 8443";
+        assert_eq!(recalled("recall('8443$', context=1)"), around);
+        let whole = entries.join("\n\n").replace('\r', "");
+        assert_eq!(recalled("recall('')"), whole);
+        let wide = recalled("recall('8443', context=10**9)");
+        assert_eq!(wide, whole.replace("\n\n[Goal dropped]", ""));
+        assert_eq!(recalled("recall('Task|Observation') == ''"), "True");
     }
 
     /// A thread printing between snippets never blocks, and its output heads the next snippet

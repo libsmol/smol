@@ -413,6 +413,7 @@ impl AgentMemory {
             goal: None,
             task: None,
             updates: Vec::new(),
+            replaced: Vec::new(),
             steps: Vec::new(),
         };
 
@@ -439,6 +440,7 @@ impl AgentMemory {
                     | MemoryStep::Review(_)
                     | MemoryStep::Dropped => {}
                 }
+                visible.replaced.push(dropped);
             }
             visible.summary = Some(summary);
 
@@ -734,6 +736,8 @@ pub(crate) struct Visible<'a> {
     task: Option<&'a TaskStep>,
     /// What arrived for that task that the summary took in too
     updates: Vec<&'a str>,
+    /// Every step that summaries took in, oldest first
+    pub(crate) replaced: Vec<&'a MemoryStep>,
     pub(crate) steps: Vec<&'a MemoryStep>,
 }
 

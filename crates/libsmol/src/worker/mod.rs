@@ -154,6 +154,8 @@ pub(crate) enum WorkerCall {
         args: Map<String, Value>,
         called: String,
     },
+    /// Answered with the entries of the conversation that summaries replaced
+    Recall,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

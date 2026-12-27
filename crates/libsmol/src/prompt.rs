@@ -373,6 +373,10 @@ fn ended(end: &Exit) -> String {
     }
 }
 
+/// As the worker defines it, and named only after a summary since nothing is replaced before
+pub(crate) const RECALL: &str = "recall(pattern: str, context: int = 3) -> str";
+const RECALL_USE: &str = "searches the conversation this summary replaced and returns the matching lines with the lines around them, oldest first, under labels such as [Task], [Agent], [Code] and [Observation]. Use it when you need an exact detail the summary lacks; pattern is a regex, so try several wordings with `|`. Later entries override earlier ones";
+
 const HELD: &str = "Your Python session still holds these names; help(name) prints the code of a function or class you defined";
 const MAX_GLOBALS_CHARS: usize = 4096;
 
@@ -382,7 +386,7 @@ const MAX_GLOBALS_CHARS: usize = 4096;
 pub(crate) fn summarized(step: &SummaryStep, goal: Option<&str>, current: &[&str]) -> String {
     let summary = &step.summary;
     let mut text = format!(
-        "[Summary of your work so far, replacing earlier messages]\n<summary>\n{summary}\n</summary>"
+        "[Summary of your work so far, replacing earlier messages]\n<summary>\n{summary}\n</summary>\n\n[In your code, `{RECALL}` {RECALL_USE}]"
     );
 
     let Globals {
@@ -805,8 +809,14 @@ const SUMMARY_FORMAT: &str = "Use exactly this format with every section (\"(non
 ## Left
 1. [the next step, then the rest of the last task in order, with what the agent said it would do and has not done]";
 
-/// Attachments, printed output, errors and command output are each cut to `max` characters
 pub(crate) fn transcript(steps: &[&MemoryStep], max: usize) -> String {
+    let entries = entries(steps, max);
+    entries.join("\n\n")
+}
+
+/// Each starts with its label on a line of its own, which `recall()` relies on, and attachments,
+/// printed output, errors and command output are each cut to `max` characters
+pub(crate) fn entries(steps: &[&MemoryStep], max: usize) -> Vec<String> {
     let mut entries = Vec::new();
     for step in steps {
         let (label, task) = match step {
@@ -903,7 +913,7 @@ pub(crate) fn transcript(steps: &[&MemoryStep], max: usize) -> String {
         entries.push(asked);
     }
 
-    entries.join("\n\n")
+    entries
 }
 
 pub(crate) fn summary(

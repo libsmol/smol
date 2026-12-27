@@ -538,6 +538,25 @@ mod tests {
         );
     }
 
+    /// `recall()` reaches the steps a summary took in and not those still in the conversation
+    #[test]
+    fn replaced_steps_recalled() {
+        let (window, start) = sized();
+        let mut replies = filling(start);
+        let recalling = called("recall('41|data|Add', context=0)");
+        replies.insert(3, measured(recalling, start - 400));
+        let mut run = agent(Some(window), replies);
+        let mut memory = AgentMemory::default();
+        let answer = run.agent.turn(&mut memory, "Add 1 to x").expect("run");
+        assert_eq!(answer, Some("42".to_owned()));
+
+        let MemoryStep::Action(step) = &memory.steps[4] else {
+            panic!("{:?}", memory.steps);
+        };
+        let recalled = step.calls[0].output();
+        assert_eq!(recalled, Some("[Task]\nAdd 1 to x\n\n[Code]\nx = 41"));
+    }
+
     /// Every summary request leaves the output limit free in the window,
     /// also a later chunk that carries the long summary of those before it
     #[test]
